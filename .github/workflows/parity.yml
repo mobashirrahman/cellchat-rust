@@ -188,7 +188,7 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: bundled DB exports match the fixtures
-        # inst/db/{human,mouse} is what a bare `library(CellChat)` session resolves against, and
+        # inst/db/{human,mouse} is what a bare `library(cellchatrs)` session resolves against, and
         # tests/fixtures/db_* is what the differential suite reads. Two committed copies of the
         # same export drift silently; this fails the job if they differ.
         run: sh scripts/check_inst_db.sh
@@ -628,11 +628,11 @@ jobs:
           # prints the ten largest contents to show what grew. See
           # `scripts/check_tarball_size.sh` for the ceiling and the measured next
           # candidates.
-          ./scripts/check_tarball_size.sh CellChat_*.tar.gz
-          _R_CHECK_FORCE_SUGGESTS_=false R CMD check --as-cran --no-manual CellChat_*.tar.gz
-          tail -5 CellChat.Rcheck/00check.log
+          ./scripts/check_tarball_size.sh cellchatrs_*.tar.gz
+          _R_CHECK_FORCE_SUGGESTS_=false R CMD check --as-cran --no-manual cellchatrs_*.tar.gz
+          tail -5 cellchatrs.Rcheck/00check.log
       - uses: actions/upload-artifact@v4
         with:
           name: r-cmd-check
-          path: CellChat.Rcheck/00check.log
+          path: cellchatrs.Rcheck/00check.log
           if-no-files-found: error

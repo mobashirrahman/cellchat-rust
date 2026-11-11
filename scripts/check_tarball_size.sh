@@ -24,10 +24,10 @@ LIMIT=5000000
 TARBALL="${1:-}"
 if [ -z "$TARBALL" ]; then
   # shellcheck disable=SC2012
-  TARBALL="$(ls -t CellChat_*.tar.gz 2>/dev/null | head -n 1 || true)"
+  TARBALL="$(ls -t cellchatrs_*.tar.gz 2>/dev/null | head -n 1 || true)"
 fi
 if [ -z "$TARBALL" ] || [ ! -f "$TARBALL" ]; then
-  echo "check_tarball_size: no source tarball found (expected CellChat_*.tar.gz)" >&2
+  echo "check_tarball_size: no source tarball found (expected cellchatrs_*.tar.gz)" >&2
   exit 1
 fi
 

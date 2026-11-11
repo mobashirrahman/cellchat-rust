@@ -14,7 +14,7 @@ suppressWarnings(suppressMessages({library(Matrix); library(collapse); library(d
 CC <- Sys.getenv("CELLCHAT_SRC", "../CellChat")
 DBDIR <- Sys.getenv("CELLCHATRS_DB", "tests/fixtures/db_human")
 
-suppressWarnings(suppressMessages(library(CellChat)))
+suppressWarnings(suppressMessages(library(cellchatrs)))
 
 ## ---------------------------------------------------------------- minimal S4 object
 setClass("MiniCellChat", representation(
@@ -592,10 +592,10 @@ for (sp in de_ds_specs) {
 ## `pos.dataset` that names nothing in `group.dataset`: upstream `cat()`s the available names
 ## and then calls a **bare** `stop()`, so the error message is empty. A shim that writes a
 ## helpful message is a divergence, and a shim that writes a helpful *warning* is worse.
-ds_bad <- tryCatch(suppressWarnings(suppressMessages(CellChat::cellchatrs_upstream_identifyOverExpressedGenes(
+ds_bad <- tryCatch(suppressWarnings(suppressMessages(cellchatrs::cellchatrs_upstream_identifyOverExpressedGenes(
   mkds(de_ds_specs[[1]]), group.dataset = "cond", pos.dataset = "nope", do.fast = FALSE))),
   error = function(e) conditionMessage(e))
-ds_bad_p <- tryCatch(suppressWarnings(suppressMessages(CellChat::identifyOverExpressedGenes(
+ds_bad_p <- tryCatch(suppressWarnings(suppressMessages(cellchatrs::identifyOverExpressedGenes(
   mkds(de_ds_specs[[1]]), group.dataset = "cond", pos.dataset = "nope", do.fast = FALSE))),
   error = function(e) conditionMessage(e))
 n_cmp <<- n_cmp + 1L
@@ -985,7 +985,7 @@ for (nm in names(sb_args)) {
 ## --------------------------------------------- computeCommunProb, the spatial branch
 ##
 ## Compare against the unmodified pinned spatial function, including its Annoy queries.
-sp_env <- get("cellchatrs_upstream_cached", envir = asNamespace("CellChat"))()
+sp_env <- get("cellchatrs_upstream_cached", envir = asNamespace("cellchatrs"))()
 
 setClass("SpChat", representation(
   data.signaling = "Matrix", LRsig = "data.frame", DB = "ANY", idents = "factor",

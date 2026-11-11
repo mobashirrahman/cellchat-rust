@@ -15,8 +15,8 @@
   "summary": {
     "quantities": 148,
     "alternative_checks": 12,
-    "at_rung": 147,
-    "untested": 1,
+    "at_rung": 148,
+    "untested": 0,
     "divergent": 0
   },
   "entries": [
@@ -1399,11 +1399,11 @@
     },
     {
       "quantity": "package.independent_dropin",
-      "pin": "requires the pinned original installed as a second package; its dependency tree needs R >= 4.5, and the R-side rungs need R <= 4.4 for bit-identity",
-      "test": null,
-      "rung": "untested",
-      "exit_code": null,
-      "detail": "oracle not available in this environment",
+      "pin": "109 public function signatures, public datasets, independent constructors and inference, unmodified Annoy spatial output, native SNN helper, saved-object interoperability and PNG rendering compared as bytes across independently installed packages in clean processes",
+      "test": "R_LIBS=.rlib R --vanilla -f tests/parity/check_dropin.R",
+      "rung": "identical",
+      "exit_code": 0,
+      "detail": "",
       "scope": "compatibility"
     },
     {

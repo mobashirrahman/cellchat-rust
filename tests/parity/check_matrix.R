@@ -21,7 +21,7 @@ identical <- function(x, y, ...) base::identical(serialize(x, NULL, version=3L),
 ## Usage: Rscript tests/parity/check_matrix.R [--max N] [--out FILE]
 
 suppressWarnings(suppressMessages({
-  library(Matrix); library(collapse); library(dplyr); library(CellChat)
+  library(Matrix); library(collapse); library(dplyr); library(cellchatrs)
 }))
 ROOT <- Sys.getenv("CELLCHATRS_ROOT", unset = getwd())
 CC <- Sys.getenv("CELLCHAT_SRC", "../CellChat")

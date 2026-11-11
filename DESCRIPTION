@@ -1,7 +1,7 @@
-Package: CellChat
+Package: cellchatrs
 Type: Package
-Title: CellChat with an Independent Rust Inference Kernel
-Version: 2.2.0
+Title: Rust Inference Kernel for 'CellChat'
+Version: 0.2.0
 Authors@R: c(
     person("Md Mobashir", "Rahman", role = c("aut", "cre"),
            email = "mdra00001@stud.uni-saarland.de"),
@@ -11,11 +11,11 @@ Authors@R: c(
 Maintainer: Md Mobashir Rahman <mdra00001@stud.uni-saarland.de>
 URL: https://github.com/mobashirrahman/cellchat-rust
 BugReports: https://github.com/mobashirrahman/cellchat-rust/issues
-Description: An independently installable implementation of the CellChat interface at
+Description: An independently installable implementation of the 'CellChat' interface at
     commit 75253cd0c9e68410e6e721a6d3a0419a1d7e358f. Rust kernels accelerate numerical
     inference while bundled R implementations preserve the complete public interface,
     datasets, spatial neighbour algorithm, and original S4 class provenance. Does not
-    require an installation of the original CellChat package.
+    require, replace or modify an installation of the original 'CellChat' package.
 License: GPL-3 + file LICENSE
 Encoding: UTF-8
 Depends: R (>= 4.1)

@@ -4,11 +4,10 @@
 artifact that produced it; a claim without a pointer is a claim withdrawn.*
 
 *Status: the implementation, the parity harness and CI are complete and green. The R
-package installs as `CellChat` and runs independently of the original; the Rust crates and
-the CLI keep the `cellchatrs` name. `parity.json` reports 147 of 148 quantities at a
-passing rung — the exception is the two-installed-packages gate, which needs R ≥ 4.5 for
-the original's dependency tree while the R-side rungs need R ≤ 4.4 — plus 12
-alternative-algorithm checks. The numbers below are from the pinned upstream commit
+package installs as `cellchatrs` and runs independently of the original, beside which it
+can be installed. `parity.json` reports 148 of 148 quantities at a
+passing rung — including the two-installed-packages gate, run against the original
+installed beside it on R 4.3.3 — plus 12 alternative-algorithm checks. The numbers below are from the pinned upstream commit
 `75253cd0c9e68410e6e721a6d3a0419a1d7e358f` and are reproduced by the CI jobs named in
 `PLAN.md`.*
 
@@ -174,7 +173,7 @@ and the paper does not call them interchangeable.
 
 *Port architecture.* Pure-Rust numerics (`src/rust/crates/r-core`, no R dependency, all logic in
 pure functions) + extendr marshalling layer (`src/rust/crates/cellchatrs`) + an R package that
-installs as `CellChat` and runs independently of the original (no override, no separate install
+installs as `cellchatrs` and runs independently of the original (no override, no separate install
 of upstream) + standalone CLI (`src/rust/crates/cellchatrs-cli`) reading self-describing
 hex-float input. R 4.3 and 4.4 on every push, Rust stable and nightly, `R CMD check --as-cran`
 with no errors or warnings.

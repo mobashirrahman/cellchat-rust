@@ -15,11 +15,18 @@ bit-level parity harness and a reproducible benchmark suite.
 
 ### What the repository is
 
-The R package is named **`CellChat`** and installs independently — it does not need the
-original package, and does not modify its namespace. A caller loads this package in place
-of the original. The plan below describes the earlier shape of the work, in which the
-package was called `cellchatrs` and overrode a separately installed CellChat; the rename
-is recorded in the repository history (`cea8b18`).
+The R package is named **`cellchatrs`** and installs independently — it does not need the
+original package, does not modify its namespace, and can sit beside it in one library. A
+caller writes `library(cellchatrs)` where they wrote `library(CellChat)`. The plan below
+describes the earliest shape of the work, in which `cellchatrs` overrode a separately
+installed CellChat. Between `cea8b18` and 2026-10-07 the package was itself named
+`CellChat`; that was reverted because installing it replaced the authors' package in a
+shared library. The cost of the current name is one attribute: an S4 instance records the
+package that defined its class, so objects here are stamped `cellchatrs` where the
+original's say `CellChat`. Registering the class as `CellChat`'s from this namespace was
+tried and does not work — `methods:::.requirePackage` then demands an installed `CellChat`
+on the first `validObject()`. `cellchatrs_adopt()` rewrites that attribute, losslessly, in
+either direction.
 
 The Rust crates keep their names and live under `src/rust/crates/`: `r-core` (numerics,
 zero R dependency), `cellchatrs` (the extendr cdylib R loads), `cellchatrs-cli` (the
@@ -39,13 +46,12 @@ lockfile and a sha256-pinned `vendor.tar.xz`; `configure` builds it `--frozen` w
 | `R CMD check` | `--as-cran`, 0 errors and 0 warnings |
 | `parity.json` | the machine-checkable ledger, published as an artifact and in the job summary |
 
-`parity.json` currently reports **147 of 148 quantities at a passing rung**, plus 12
-alternative-algorithm checks (160 entries). The one untested quantity is
-`package.independent_dropin`, which compares two independently installed packages and so
-needs the original installed beside this one; its dependency tree requires R ≥ 4.5 while
-the R-side rungs require R ≤ 4.4 for bit-identity, so no single job can do both. The gate
-itself runs and was verified by hand against an oracle built from the pinned SHA (25 byte
-comparisons, 109 public signatures).
+`parity.json` currently reports **148 of 148 quantities at a passing rung**, plus 12
+alternative-algorithm checks (160 entries), generated 2026-11-11 on R 4.3.3 with the original
+installed in a separate library (`CELLCHAT_ORACLE_LIB`). A run without that oracle records
+`package.independent_dropin` as untested: it compares two independently installed packages and so
+needs the original installed beside this one, which CI does not do (25 byte comparisons,
+109 public signatures when it runs).
 
 `R CMD check --as-cran` reports four NOTEs, all understood and none of them defects:
 
@@ -59,7 +65,7 @@ comparisons, 109 public signatures).
 
 ### The distribution budget
 
-The source tarball is **4,958,464 bytes** against CRAN's 5,000,000-byte incoming ceiling
+The source tarball is **4,961,866 bytes** against CRAN's 5,000,000-byte incoming ceiling
 (the threshold is `_R_CHECK_CRAN_INCOMING_TARBALL_THRESHOLD_`, default `5e6`).
 `scripts/check_tarball_size.sh` fails the build if it crosses, printing the ten largest
 contents; `R CMD check` reports the size only as a NOTE, which no gate would trip on.
@@ -595,7 +601,7 @@ design is `[gene][cluster][boot]` rather than `[pair][cluster][boot]`.
 cellchat-rust/
 ├── Cargo.toml                    # workspace  (r-core + cellchatrs)
 ├── configure                     # builds the cdylib and stages src/cellchatrs.so
-├── DESCRIPTION / NAMESPACE       # the R package: Depends: CellChat, useDynLib(.registration)
+├── DESCRIPTION / NAMESPACE       # the R package: cellchatrs, useDynLib(.registration)
 ├── R/
 │   ├── zzz.R                     # .onLoad: register extendr wrappers, size the rayon pool
 │   ├── modeling.R                # computeCommunProb() override (Phase 2)

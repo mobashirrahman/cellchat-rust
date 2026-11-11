@@ -8,7 +8,7 @@
 A square matrix where A_{ij}=1 if protein i interacts with protein j
 }
 \source{
-\url{http://www.string-db.org/}
+\url{https://www.string-db.org/}
 }
 \usage{
 PPI.mouse

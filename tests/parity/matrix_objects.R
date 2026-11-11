@@ -10,7 +10,7 @@
 ## ------------------------------------------------------------------ the pinned upstream
 ##
 ## Use the original spatial implementation without replacing the reference algorithm.
-up <- get("cellchatrs_upstream_cached", envir = asNamespace("CellChat"))()
+up <- get("cellchatrs_upstream_cached", envir = asNamespace("cellchatrs"))()
 
 E <- new.env(); load(file.path(CC, "data", "CellChatDB.human.rda"), envir = E)
 DB <- get(ls(E)[1], E)

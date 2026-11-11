@@ -1,21 +1,24 @@
-# CellChat 2.2.0
+# cellchatrs 0.2.0
 
 Not yet tagged; changes since `v0.1.0`.
 
-- The R package is renamed from `cellchatrs` to `CellChat` and installs independently: it
-  bundles the pinned upstream source and databases, no longer needs the original package,
-  and is loaded in its place. The Rust crates and the CLI keep the `cellchatrs` name.
-- The version follows the pinned upstream (v2.2.0.9001, with the fourth component dropped
-  for CRAN) rather than this repository's own tag sequence.
+- The package no longer needs the original CellChat. It bundles the pinned upstream source
+  and databases, defines the `CellChat` class itself, and installs beside the original
+  without touching it. Load it with `library(cellchatrs)`.
+- For a few days the development version was itself named `CellChat` (version 2.2.0). That
+  was reverted: installing it replaced the authors' package in a shared library.
+- S4 objects are stamped with the package that defined their class, so objects made here
+  say `cellchatrs` where the original's say `CellChat`; every slot is identical. New
+  `cellchatrs_adopt()` rewrites that one attribute, in either direction, for objects that
+  cross between the two packages.
 - `CellChatDB.human`, `CellChatDB.mouse`, `CellChatDB.zebrafish`, `PPI.human` and
   `PPI.mouse` are exported and bound on load to the bundled upstream copies, read on first
-  use. Bare names work in every install route, as they do under upstream's `LazyData`;
-  previously a built install (including `remotes::install_github`) had no way to reach
-  them except `system.file()`. `data(CellChatDB.human)` still warns in a built install.
+  use, so bare names work in every install route as they do under upstream's `LazyData`.
+  `data(CellChatDB.human)` warns in a built install, which has no `data/` directory.
 - `parity.json` separates compatibility quantities from alternative-algorithm checks: 148
-  quantities, 147 at a passing rung, plus 12 checks of the exact spatial path. The one
-  untested quantity is `package.independent_dropin`, which needs the original installed
-  beside this package.
+  quantities, all 148 at a passing rung, plus 12 checks of the exact spatial path.
+  `package.independent_dropin` needs the original installed beside this package; the
+  committed ledger was generated with it, and a run without it records that one as untested.
 
 # cellchatrs 0.1.0
 

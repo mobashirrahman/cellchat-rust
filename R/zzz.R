@@ -1,19 +1,22 @@
-## @useDynLib CellChat, .registration = TRUE
+## @useDynLib cellchatrs, .registration = TRUE
 
 .onLoad <- function(libname, pkgname) {
   ns <- asNamespace(pkgname)
-  dll <- getLoadedDLLs()[["CellChat"]]
 
   ## extendr 0.9 exposes compiled entry points as registered `.Call` routines, not as R
   ## functions. Generate thin R wrappers from the module metadata and install them into
   ## the package namespace, which is what `extendr-engine` does at build time.
   ## Doing it here (rather than a generated R/ file) means the wrappers can never drift
   ## out of sync with the Rust module list.
-  gen <- getNativeSymbolInfo("wrap__make_cellchatrs_wrappers", PACKAGE = dll)
-  ## use_symbols = FALSE -> wrappers call .Call("sym", PACKAGE = "CellChat"),
+  ## Call the registered routine by name rather than through a local
+  ## `getNativeSymbolInfo()$address`: R CMD check's static analysis cannot evaluate a
+  ## computed address and reports a spurious "registration problem". The name form is
+  ## the same lookup `useDynLib(.registration = TRUE)` performs.
+  ## use_symbols = FALSE -> wrappers call .Call("sym", PACKAGE = "cellchatrs"),
   ## which resolves through useDynLib(.registration = TRUE) without needing
   ## NativeSymbolInfo objects in the namespace.
-  src <- .Call(gen$address, FALSE, "CellChat")
+  src <- .Call("wrap__make_cellchatrs_wrappers", FALSE, "cellchatrs",
+               PACKAGE = "cellchatrs")
   for (nm in ls(ns, all.names = TRUE)) {
     if (startsWith(nm, "wrap__") || nm %in% c("R_init_r_bindings", "R_init_libr_bindings")) {
       try(rm(list = nm, envir = ns), silent = TRUE)
@@ -58,6 +61,29 @@
   invisible()
 }
 
+#' Restamp a CellChat object so another package's session can use it.
+#'
+#' The `CellChat` S4 class defined here has upstream's slots exactly, but an S4 instance records
+#' the package that defined its class, and R resolves the class through that package. An object
+#' created by the original CellChat package (for example one read back with `readRDS`) is
+#' therefore stamped `CellChat`, and S4 operations on it fail here with "unable to find required
+#' package 'CellChat'" unless the original is installed. This rewrites that one attribute and
+#' nothing else: every slot is left byte for byte as it was. Pass `package = "CellChat"` to go
+#' the other way before handing an object to the original package.
+#' @param object A `CellChat` object.
+#' @param package The package to stamp the class with.
+#' @return `object`, with `attr(class(object), "package")` set to `package`.
+#' @export
+cellchatrs_adopt <- function(object, package = "cellchatrs") {
+  cl <- attr(object, "class")
+  if (!isS4(object) || !identical(as.character(cl), "CellChat")) {
+    stop("`object` must be a CellChat object", call. = FALSE)
+  }
+  attr(cl, "package") <- package
+  attr(object, "class") <- cl
+  object
+}
+
 .cellchatrs_datasets <- c("CellChatDB.human", "CellChatDB.mouse", "CellChatDB.zebrafish",
                           "PPI.human", "PPI.mouse")
 
@@ -66,11 +92,11 @@
 #' Is the Rust kernel loaded and callable?
 #' @export
 cellchatrs_available <- function() {
-  is.function(get0("computeCommunProb", envir = asNamespace("CellChat"), inherits = FALSE))
+  is.function(get0("computeCommunProb", envir = asNamespace("cellchatrs"), inherits = FALSE))
 }
 
 #' Number of worker threads the Rust kernel is using.
 #' @export
 cellchatrs_threads <- function() {
-  get("get_num_threads", envir = asNamespace("CellChat"))()
+  get("get_num_threads", envir = asNamespace("cellchatrs"))()
 }

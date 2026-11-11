@@ -22,13 +22,13 @@
 ## have not tested. The exact upstream sources are bundled with the package; see
 ## `cellchatrs_upstream_env()`.
 
-#' @useDynLib CellChat, .registration = TRUE
+#' @useDynLib cellchatrs, .registration = TRUE
 NULL
 
 ## The pinned upstream body, kept verbatim for the differential test and as a fallback.
 ## Sourced from the pinned files shipped in inst/upstream; never modified.
 cellchatrs_upstream_env <- function() {
-  src <- system.file("upstream/CellChat-75253cd0", package = "CellChat")
+  src <- system.file("upstream/CellChat-75253cd0", package = "cellchatrs")
   f <- file.path(src, "R", "modeling.R")
   if (!nzchar(src) || !file.exists(f)) {
     stop("the pinned CellChat source bundled with cellchatrs is missing", call. = FALSE)

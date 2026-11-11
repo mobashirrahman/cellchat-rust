@@ -2,7 +2,7 @@
 /r-build/target/
 /r-build/vendor/
 /src/rust/r-build/target/
-/src/CellChat.so
+/src/cellchatrs.so
 /.rlib/
 *.log
 
@@ -20,9 +20,6 @@
 # A runner that refuses to measure writes this beside its output. It is evidence of *why* a
 # measurement was declined, not a result, so it never belongs in the repository.
 bench-runner/results/*.refused.json
-
-/CellChat_*.tar.gz
-/CellChat.Rcheck/
 
 # Real single-cell datasets: 70 MB of .rda/.rds. They are benchmark *inputs*, not package
 # content -- nothing under R/, tests/ or vignettes/ reads them, `.Rbuildignore` already keeps

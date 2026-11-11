@@ -122,12 +122,12 @@ extendr_module! {
 /// extendr 0.9 emits `R_init_<mod>_extendr`, so without this shim nothing is ever
 /// registered and R reports "could not find function". Verified empirically.
 ///
-/// The file is `src/CellChat.so` and the package is `CellChat`, so R calls `R_init_CellChat`,
+/// The file is `src/cellchatrs.so` and the package is `cellchatrs`, so R calls `R_init_cellchatrs`,
 /// while the symbol extendr generated is still `R_init_cellchatrs_extendr` -- that one keeps the
 /// crate name, because the cdylib is `cellchatrs` (see `[lib] name` in
 /// `src/rust/r-build/Cargo.toml`) and renaming it would churn every `wrap__` symbol for nothing.
 #[no_mangle]
 #[allow(non_snake_case)]
-pub extern "C" fn R_init_CellChat(info: *mut extendr_api::DllInfo) {
+pub extern "C" fn R_init_cellchatrs(info: *mut extendr_api::DllInfo) {
     R_init_cellchatrs_extendr(info);
 }

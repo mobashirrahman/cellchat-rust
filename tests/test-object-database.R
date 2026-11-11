@@ -1,9 +1,9 @@
-suppressPackageStartupMessages(library(CellChat))
+suppressPackageStartupMessages(library(cellchatrs))
 
 # No export directory or original CellChat installation is needed. The actual
 # complex/cofactor tables in the input object must determine the result.
 local({
-  reference <- get("cellchatrs_upstream_cached", asNamespace("CellChat"))()
+  reference <- get("cellchatrs_upstream_cached", asNamespace("cellchatrs"))()
   quiet <- function(expr) {
     invisible(capture.output(value <- suppressWarnings(suppressMessages(expr))))
     value
