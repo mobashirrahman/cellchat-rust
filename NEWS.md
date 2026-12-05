@@ -15,10 +15,25 @@ Not yet tagged; changes since `v0.1.0`.
   `PPI.mouse` are exported and bound on load to the bundled upstream copies, read on first
   use, so bare names work in every install route as they do under upstream's `LazyData`.
   `data(CellChatDB.human)` warns in a built install, which has no `data/` directory.
-- `parity.json` separates compatibility quantities from alternative-algorithm checks: 148
-  quantities, all 148 at a passing rung, plus 12 checks of the exact spatial path.
-  `package.independent_dropin` needs the original installed beside this package; the
-  committed ledger was generated with it, and a run without it records that one as untested.
+- `computeRegionDistance` is Rust-backed and `identical()` to upstream. The Annoy index that
+  `BiocNeighbors::queryKNN`/`findKNN(BNPARAM = AnnoyParam())` builds is reproduced bit for bit
+  in `r-core::annoy` (Kiss64 projections, `f32` storage, the load-time root rescan, the search
+  heap's tie order). Annoy proved deterministic in the BiocNeighbors CellChat runs on, so
+  upstream is a real oracle: a 22-case corpus from BiocNeighbors itself, 400 randomized
+  configurations against pinned upstream, and the spatial `computeCommunProb` on the authors'
+  visium data, whose `net` was previously off in 1,682 of 8,576 `Prob` entries, now `identical()`.
+  The exact k-d tree remains as `cellchatrs_computeRegionDistance_exact`.
+- Fixed in the spatial path, all found by that differential gate: `ratio[k]`/`tol[k]` past the
+  end are `NA` as in R, not recycled; a `NULL` `interaction.range` selects nothing rather than
+  everything; a `NULL` `tol` with a non-`NULL` `ratio` no longer panics; `contact.knn.k` builds
+  neighbour lists only when `contact.dependent` is `TRUE`; and with `do.symmetric = FALSE` the
+  returned `adj.contact` and `d.spatial` are no longer transposed (this also affected
+  `cellchatrs_computeRegionDistance_exact`).
+- `parity.json` separates compatibility quantities from alternative-algorithm checks: 150
+  quantities, 149 at a passing rung, plus 12 checks of the exact spatial path.
+  `package.independent_dropin` needs the original installed beside this package and is
+  untested in this ledger: it compares spatial output, which changed, so its earlier pass no
+  longer applies.
 
 # cellchatrs 0.1.0
 

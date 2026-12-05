@@ -13,10 +13,10 @@
     "untested": "no passing test establishes this yet"
   },
   "summary": {
-    "quantities": 148,
+    "quantities": 150,
     "alternative_checks": 12,
-    "at_rung": 148,
-    "untested": 0,
+    "at_rung": 149,
+    "untested": 1,
     "divergent": 0
   },
   "entries": [
@@ -876,6 +876,15 @@
       "scope": "compatibility"
     },
     {
+      "quantity": "annoy.biocneighbors_knn",
+      "pin": "BiocNeighbors 1.20 queryKNN/findKNN under AnnoyParam(), reproduced bit for bit: Kiss64 projections, f32 storage, 50 single-threaded trees, the load-time root rescan, std::pair heap order, findKNN's self-removal; 22 point sets incl. duplicates, lattices, 1-d, and the degenerate sizes where load finds 100 or 99 roots",
+      "test": "cargo test --release -p r-core --test annoy_parity",
+      "rung": "exact",
+      "exit_code": 0,
+      "detail": "",
+      "scope": "compatibility"
+    },
+    {
       "quantity": "spatial.kdtree_exact",
       "pin": "the exact k-d tree against exhaustive search: lattice, duplicates, collinear, circle, clusters",
       "test": "cargo test --release -p r-core --test spatial_parity",
@@ -1318,7 +1327,7 @@
     },
     {
       "quantity": "prob.spatial_branch",
-      "pin": "computeCommunProb's spatial branch: P.spatial from the exact k-d tree, the scale.distance stop, and the four nLR1 branches chosen by the annotation column",
+      "pin": "computeCommunProb's spatial branch: P.spatial from the Annoy search, the scale.distance stop, and the four nLR1 branches chosen by the annotation column",
       "test": "R_LIBS=.rlib R --vanilla -f tests/parity/check_identical.R",
       "rung": "identical",
       "exit_code": 0,
@@ -1372,7 +1381,7 @@
     },
     {
       "quantity": "suite.rust",
-      "pin": "every Rust test, 331 passing",
+      "pin": "every Rust test, 336 passing",
       "test": "cargo test --release",
       "rung": "exact",
       "exit_code": 0,
@@ -1398,12 +1407,21 @@
       "scope": "compatibility"
     },
     {
-      "quantity": "package.independent_dropin",
-      "pin": "109 public function signatures, public datasets, independent constructors and inference, unmodified Annoy spatial output, native SNN helper, saved-object interoperability and PNG rendering compared as bytes across independently installed packages in clean processes",
-      "test": "R_LIBS=.rlib R --vanilla -f tests/parity/check_dropin.R",
+      "quantity": "rshim.computeRegionDistance_annoy",
+      "pin": "computeRegionDistance identical() to pinned upstream running BiocNeighbors' Annoy: 400 randomized configurations over every argument (NULL/scalar/short ratio and tol, both contact modes, do.symmetric FALSE, absent levels, 1-3 samples, duplicate and lattice layouts), each one required to reach the Rust path or to raise upstream's own error",
+      "test": "R_LIBS=.rlib R --vanilla -f tests/parity/check_region_annoy.R",
       "rung": "identical",
       "exit_code": 0,
       "detail": "",
+      "scope": "compatibility"
+    },
+    {
+      "quantity": "package.independent_dropin",
+      "pin": "requires the pinned original installed as a second package; its dependency tree needs R >= 4.5, and the R-side rungs need R <= 4.4 for bit-identity",
+      "test": null,
+      "rung": "untested",
+      "exit_code": null,
+      "detail": "oracle not available in this environment",
       "scope": "compatibility"
     },
     {

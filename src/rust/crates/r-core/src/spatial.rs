@@ -1,26 +1,29 @@
 //! Foundations for `computeRegionDistance`: R's `mean(trim =, na.rm =)`, `collapse::fdist`,
-//! and an **exact** k-d tree to replace `BiocNeighbors`' `AnnoyParam`.
+//! the neighbour searches, and the function itself.
 //!
-//! # Why a k-d tree, and what "exact" means here
+//! # Two neighbour backends
 //!
 //! Upstream finds neighbours with `BiocNeighbors::queryKNN(..., BNPARAM = AnnoyParam())`,
 //! twice: a 1-NN from group *i* into group *j*, and a `k`-NN over each sample for
-//! `adj.contact.knn`. Annoy is a randomised approximate index -- it builds random hyperplanes
-//! and can return a neighbour that is not the true nearest one, and it gives no bound on how
-//! wrong. So the spatial branch is the one place where a bit-identical port is *impossible* by
-//! construction: the oracle is itself approximate, and two runs of upstream can disagree.
+//! `adj.contact.knn`. [`region_distance`] takes either backend, chosen by [`NnBackend`]:
 //!
-//! The locked decision (`PLAN.md` §14.5) is therefore not "reproduce Annoy" but "replace it with
-//! an exact k-d tree and **measure** the divergence on real spatial data". The divergence
-//! measurement is a separate deliverable; what lives here is the exact side of it.
+//! * [`NnBackend::Annoy`] -- the default, and the compatibility path. [`crate::annoy`] reproduces
+//!   BiocNeighbors' Annoy index bit for bit. Annoy is approximate but, in the build CellChat runs
+//!   on, **deterministic**: a fixed-seed Kiss64 generator and a single-threaded build make its
+//!   answer a fixed function of the input, so upstream *is* a usable oracle and this backend is
+//!   gated with `identical()` against it.
+//! * [`NnBackend::KdTree`] -- an **exact** k-d tree, offered as
+//!   `cellchatrs_computeRegionDistance_exact` outside the compatibility contract. Annoy's answer is
+//!   reproducible but it is not the true nearest neighbour; the measured difference is in
+//!   `docs/BENCHMARKS.md`.
 //!
 //! "Exact" needs a tie-break, because an exact tree and a brute-force search otherwise disagree
 //! on *which* of several equidistant points comes first, and that choice changes `d.spatial`.
 //! [`KdTree`] breaks ties by **lowest point index**, deterministically, and
 //! `knn_matches_brute_force` in the test suite checks that against exhaustive search on inputs
-//! built to be full of ties (duplicate points, collinear points, a regular grid). Annoy's own
-//! tie-break is unspecified; this one is stated rather than inherited.
+//! built to be full of ties (duplicate points, collinear points, a regular grid).
 
+use crate::annoy::{self, AnnoyIndex, DEFAULT_NTREES};
 use crate::longdouble::F80;
 
 /// R's `mean(x, trim, na.rm)`.
@@ -536,6 +539,18 @@ pub struct RegionInput<'a> {
     pub contact_range: Option<f64>,
     pub contact_knn_k: Option<usize>,
     pub do_symmetric: bool,
+    /// Which neighbour search answers `queryKNN` / `findKNN`.
+    pub nn: NnBackend,
+}
+
+/// The neighbour search behind [`region_distance`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum NnBackend {
+    /// BiocNeighbors' `AnnoyParam()`, reproduced bit for bit: upstream's answer.
+    #[default]
+    Annoy,
+    /// An exact k-d tree: the true nearest neighbours, which differ from upstream's.
+    KdTree,
 }
 
 /// What `computeRegionDistance` returns: `d.spatial` and the chosen `adj.contact`.
@@ -552,26 +567,70 @@ pub struct RegionOutput {
     pub group_levels: Vec<String>,
 }
 
-/// Extend `v` to `ns` entries the way R's recycling does for `v[k]`.
+/// `v[k]` for one sample, as R evaluates it -- which is **not** recycling.
 ///
-/// A length-1 vector repeats, which is what upstream's own documentation implies when it calls
-/// `ratio` and `tol` "the ratio and tolerance for each sample" and then indexes them by sample.
-/// Any other short vector is an error rather than a wrap: R would return `NA` for the missing
-/// entries and silently produce `NaN` distances, and a `NaN` that means "you passed the wrong
-/// length" is indistinguishable from a `NaN` that means "these groups are not adjacent".
-fn recycle(v: &[f64], ns: usize) -> Result<Vec<f64>, RegionError> {
-    // An empty vector is upstream's `NULL`. `qout$distance * NULL` is `numeric(0)`, so
-    // `FunMean(numeric(0))` is `NaN` and both adjacency tests select nothing. Returning empty makes
-    // the per-sample loop body never execute, which leaves `d.spatial` at its initialised `NaN` and
-    // the adjacencies at 0 -- the same values, reached without special-casing `mean` of nothing.
-    // This is the *default* signature (`ratio = NULL, tol = NULL`), so it is not a corner case.
-    if v.is_empty() || v.len() == ns {
-        return Ok(v.to_vec());
+/// Upstream writes `qout$distance * ratio[k]` and `... < tol[k]`. R's `[` does not recycle a short
+/// vector against an index past its end: `c(0.5)[2]` is `NA`. So a scalar `ratio` with two samples
+/// scales the first sample and turns every distance in the second into `NA`, and a `NULL` gives
+/// `NULL`. All three cases are observable and all three are reproduced.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PerSample {
+    /// `NULL[k]`: arithmetic with it gives `numeric(0)`.
+    Null,
+    /// Past the end: `NA_real_`.
+    Na,
+    Val(f64),
+}
+
+fn per_sample(v: &[f64], s: usize) -> PerSample {
+    if v.is_empty() {
+        PerSample::Null
+    } else {
+        v.get(s).map_or(PerSample::Na, |&x| PerSample::Val(x))
     }
-    if v.len() == 1 {
-        return Ok(vec![v[0]; ns]);
+}
+
+/// `qout$index[sel]` for a logical `sel` that is either empty, all `NA`, or ordinary.
+///
+/// An all-`NA` logical index selects one `NA` per element, so `unique()` of it is a single `NA`:
+/// `length()` 1, and it intersects nothing. That is what a past-the-end `ratio[k]` or `tol[k]`
+/// produces, and it is why such a sample can still mark a pair adjacent when `k.min <= 1`.
+enum Selection {
+    Empty,
+    AllNa,
+    Rows(Vec<usize>),
+}
+
+impl Selection {
+    /// `dist - range < tol`, with `NULL` and `NA` operands treated as R treats them.
+    fn below(dist: &[f64], dist_na: bool, range: Option<f64>, tol: PerSample) -> Selection {
+        let Some(range) = range else {
+            return Selection::Empty;
+        };
+        if dist.is_empty() {
+            return Selection::Empty;
+        }
+        match tol {
+            PerSample::Null => Selection::Empty,
+            PerSample::Na => Selection::AllNa,
+            PerSample::Val(_) if dist_na => Selection::AllNa,
+            PerSample::Val(t) => {
+                Selection::Rows((0..dist.len()).filter(|&r| dist[r] - range < t).collect())
+            }
+        }
     }
-    Err(RegionError::RatioOrTolTooShort { need: ns })
+
+    /// `unique(qout$index[sel])`, with the `NA` kept out of the returned set and reported by count.
+    fn unique_neighbours(&self, near: &[usize]) -> (usize, Vec<usize>) {
+        match self {
+            Selection::Empty => (0, Vec::new()),
+            Selection::AllNa => (1, Vec::new()),
+            Selection::Rows(rows) => {
+                let u = unique_sorted(near, rows);
+                (u.len(), u)
+            }
+        }
+    }
 }
 
 /// `computeRegionDistance`, with the exact k-d tree in place of `AnnoyParam`.
@@ -612,12 +671,6 @@ pub fn region_distance(inp: &RegionInput<'_>) -> Result<RegionOutput, RegionErro
     if ns == 0 || k == 0 {
         return Err(RegionError::NoSamplesOrGroups);
     }
-    // R *recycles* `ratio[k]` and `tol[k]` over the sample index, so a length-1 vector is the
-    // normal way to pass one value for every sample. The corpus has a two-sample fixture with a
-    // length-1 `ratio` precisely because upstream accepts it, and indexing `inp.ratio[s]` here
-    // panics instead. Recycled here, once, so the hot loop indexes like upstream's.
-    let ratio = recycle(inp.ratio, ns)?;
-    let tol = recycle(inp.tol, ns)?;
     if inp.contact_dependent && inp.contact_range.is_none() && inp.contact_knn_k.is_none() {
         return Err(RegionError::NeedsContactRangeOrKnn);
     }
@@ -643,34 +696,66 @@ pub fn region_distance(inp: &RegionInput<'_>) -> Result<RegionOutput, RegionErro
     // `nn.ranked`: per sample, the k nearest neighbours of every cell within that sample.
     // `matrix(1, nrow, 1)` when `contact.knn.k` is NULL -- a literal 1, not a neighbour, and
     // `unique(as.vector(...))` of it is just `1`.
-    let kmin_contact: i64 = if inp.contact_knn_k.is_some() {
-        inp.k_min as i64
-    } else {
-        -1
+    //
+    // `if (contact.dependent == TRUE & !is.null(contact.knn.k))` -- *both*. With
+    // `contact.dependent = FALSE` a supplied `contact.knn.k` builds no neighbour lists and leaves
+    // `k.min.contact` at -1, yet still triggers the final `adj.contact <- adj.contact.knn` swap, so
+    // the two conditions are kept apart.
+    let knn_active = inp.contact_dependent && inp.contact_knn_k.is_some();
+    let kmin_contact: i64 = if knn_active { inp.k_min as i64 } else { -1 };
+    let sample_cells: Vec<Vec<usize>> = (0..ns)
+        .map(|s| (0..inp.n).filter(|&i| inp.sample_index[i] == s).collect())
+        .collect();
+    // Each cell's position within its own sample: the row of `nn.ranked` that `idx.i` selects.
+    let mut local_pos = vec![0usize; inp.n];
+    for idx in &sample_cells {
+        for (r, &cell) in idx.iter().enumerate() {
+            local_pos[cell] = r;
+        }
+    }
+    let gather = |idx: &[usize]| -> Vec<f64> {
+        idx.iter()
+            .flat_map(|&i| inp.coords[i * inp.d..i * inp.d + inp.d].iter().copied())
+            .collect()
     };
-    let nn_ranked: Vec<Vec<usize>> = match inp.contact_knn_k {
+    let nn_ranked: Vec<Vec<usize>> = match inp.contact_knn_k.filter(|_| knn_active) {
         None => vec![vec![0usize; inp.n]; ns],
-        Some(kk) => (0..ns)
-            .map(|s| {
-                let idx: Vec<usize> = (0..inp.n).filter(|&i| inp.sample_index[i] == s).collect();
-                let coords: Vec<f64> = idx
-                    .iter()
-                    .flat_map(|&i| inp.coords[i * inp.d..i * inp.d + inp.d].iter().copied())
-                    .collect();
-                let tree = KdTree::new(coords, idx.len(), inp.d);
-                let mut out = vec![0usize; idx.len() * kk];
-                for (r, &i) in idx.iter().enumerate() {
-                    let q = &inp.coords[i * inp.d..i * inp.d + inp.d];
-                    for (c, (_, j)) in tree.knn(q, kk).into_iter().enumerate() {
-                        out[r * kk + c] = j;
+        Some(kk) => {
+            let mut all = Vec::with_capacity(ns);
+            for idx in &sample_cells {
+                let coords = gather(idx);
+                let out = match inp.nn {
+                    NnBackend::Annoy => {
+                        // `findKNN` refines `k` to `nrow - 1` (with a warning) and then needs it
+                        // positive. When the cap bites, upstream assigns an `n x (n-1)` index
+                        // matrix into `nn.ranked[idx.k, ]`, which R either recycles or rejects
+                        // depending on divisibility, and a one-cell sample drops to a vector
+                        // first. None of that is reproduced: the caller falls back to upstream.
+                        if idx.len() < kk + 1 {
+                            return Err(RegionError::KnnSampleTooSmall { need: kk + 1 });
+                        }
+                        let index = AnnoyIndex::build(&coords, idx.len(), inp.d, DEFAULT_NTREES);
+                        annoy::find_knn(&index, kk).index
                     }
-                }
-                // `nn.ranked[idx.k, ] <- my.knn$index` stores indices into *that sample's*
-                // subset, which is what `intersect(knn.i, qout$index[idx])` compares against --
-                // and `qout$index` is likewise an index into `idx.j`. Both are sample-local.
-                out
-            })
-            .collect(),
+                    NnBackend::KdTree => {
+                        let tree = KdTree::new(coords, idx.len(), inp.d);
+                        let mut out = vec![0usize; idx.len() * kk];
+                        for (r, &i) in idx.iter().enumerate() {
+                            let q = &inp.coords[i * inp.d..i * inp.d + inp.d];
+                            for (c, (_, j)) in tree.knn(q, kk).into_iter().enumerate() {
+                                out[r * kk + c] = j;
+                            }
+                        }
+                        out
+                    }
+                };
+                // `nn.ranked[idx.k, ] <- my.knn$index` stores positions within *that sample*;
+                // `qout$index` below is a position within group *j* of the sample. Upstream
+                // intersects the two anyway, and so does this.
+                all.push(out);
+            }
+            all
+        }
     };
 
     // `contact.range <- 10000` when not contact-dependent. The upstream comment says "this
@@ -690,12 +775,22 @@ pub fn region_distance(inp: &RegionInput<'_>) -> Result<RegionOutput, RegionErro
     let mut adj_contact = vec![0.0f64; k * k * ns];
     let mut adj_knn = vec![0.0f64; k * k * ns];
 
-    for (s, ratio_s) in ratio.iter().enumerate() {
-        let tol_s = tol[s];
-        let idx_k: Vec<usize> = (0..inp.n).filter(|&i| inp.sample_index[i] == s).collect();
+    // `ratio[k]` and `tol[k]` on a `NULL` are `NULL`, not an error. `qout$distance * NULL` is
+    // `numeric(0)`, so `FunMean` of it is `NaN`; and any comparison against `NULL` -- a `NULL`
+    // `tol`, `interaction.range` or `contact.range` -- is `logical(0)` and selects nothing. The
+    // loop body still runs and still writes `(0 >= k.min) * 1` into the adjacencies, which is 1
+    // when `k.min` is 0. Modelling a `NULL` as "skip the sample" gets that case wrong, and modelling
+    // a `NULL` range as infinite selects every row where upstream selects none.
+    for s in 0..ns {
+        let ratio_s = per_sample(inp.ratio, s);
+        let tol_s = per_sample(inp.tol, s);
+        let idx_k: &[usize] = &sample_cells[s];
         if idx_k.is_empty() {
             continue;
         }
+        // `queryKNN` builds a fresh index from `data.spatial.j` for every `(i, j)` pair. The build
+        // is a pure function of those points, so one index per group serves every `i`.
+        let mut annoy_by_group: Vec<Option<AnnoyIndex>> = vec![None; k];
         for i_slot in 0..k {
             for j_slot in 0..k {
                 // `level.use[i]` past its end is `NA` in R, so `which(group == NA & idx.k)` is empty
@@ -716,42 +811,52 @@ pub fn region_distance(inp: &RegionInput<'_>) -> Result<RegionOutput, RegionErro
                 if idx_i.is_empty() || idx_j.is_empty() {
                     continue;
                 }
-                // For each cell of group *i*, the 1-NN in group *j*.
-                let coords_j: Vec<f64> = idx_j
-                    .iter()
-                    .flat_map(|&i| inp.coords[i * inp.d..i * inp.d + inp.d].iter().copied())
-                    .collect();
-                let tree_j = KdTree::new(coords_j, idx_j.len(), inp.d);
+                // For each cell of group *i*, the 1-NN in group *j*. `qout$distance` is the
+                // *Euclidean* distance, not squared, and `qout$index` is a position in `idx_j`.
                 let mut dist: Vec<f64> = Vec::with_capacity(idx_i.len());
                 let mut near: Vec<usize> = Vec::with_capacity(idx_i.len());
-                for &i in &idx_i {
-                    let q = &inp.coords[i * inp.d..i * inp.d + inp.d];
-                    // `qout$distance` is the *Euclidean* distance, not squared, and
-                    // `qout$index` is a position in `idx_j`.
-                    let (sq, j) = tree_j.nearest(q).expect("group j is non-empty");
-                    dist.push(sq.sqrt());
-                    near.push(j);
+                match inp.nn {
+                    NnBackend::Annoy => {
+                        let index = annoy_by_group[gj].get_or_insert_with(|| {
+                            AnnoyIndex::build(&gather(&idx_j), idx_j.len(), inp.d, DEFAULT_NTREES)
+                        });
+                        let q = gather(&idx_i);
+                        let r = annoy::query_knn(index, &q, idx_i.len(), 1);
+                        dist = r.distance;
+                        near = r.index;
+                    }
+                    NnBackend::KdTree => {
+                        let tree_j = KdTree::new(gather(&idx_j), idx_j.len(), inp.d);
+                        for &i in &idx_i {
+                            let q = &inp.coords[i * inp.d..i * inp.d + inp.d];
+                            let (sq, j) = tree_j.nearest(q).expect("group j is non-empty");
+                            dist.push(sq.sqrt());
+                            near.push(j);
+                        }
+                    }
                 }
                 // `qout$distance <- qout$distance * ratio[k]` -- the scaling happens *before*
                 // every threshold test, so `interaction.range` and `contact.range` are compared
                 // in micrometres.
-                for v in dist.iter_mut() {
-                    *v *= *ratio_s;
-                }
-                let irange = inp.interaction_range.unwrap_or(f64::INFINITY);
-                let in_long: Vec<usize> = (0..dist.len())
-                    .filter(|&r| dist[r] - irange < tol_s)
-                    .collect();
+                let dist_na = match ratio_s {
+                    PerSample::Val(r) => {
+                        dist.iter_mut().for_each(|v| *v *= r);
+                        false
+                    }
+                    PerSample::Na => true,
+                    PerSample::Null => {
+                        dist.clear();
+                        false
+                    }
+                };
+                let in_long = Selection::below(&dist, dist_na, inp.interaction_range, tol_s);
                 // `idx2 <- qout$distance - contact.range < tol[k]`. With `contact.range = NULL`,
                 // which is the *normal* case when `contact.knn.k` is supplied instead, `dist - NULL`
                 // is `numeric(0)` and the comparison selects nothing. So `in_contact` is empty and
                 // `adj.contact` is 0 for the whole run -- it does not mean "skip this pair".
                 // Skipping instead left `adj.spatial` and `d.spatial` unwritten, i.e. NaN, for
                 // every pair, which is how every `contact.knn.k` fixture came back all-NaN.
-                let in_contact: Vec<usize> = match contact_range {
-                    Some(cr) => (0..dist.len()).filter(|&r| dist[r] - cr < tol_s).collect(),
-                    None => Vec::new(),
-                };
+                let in_contact = Selection::below(&dist, dist_na, contact_range, tol_s);
                 // Row-major, matching the `k x k` matrix the caller reads. The per-sample arrays
                 // are only indexed here and in `merge_samples_mean`, so the two have to agree with
                 // each other -- but they also have to agree with the *output*, and the corpus, like
@@ -759,35 +864,45 @@ pub fn region_distance(inp: &RegionInput<'_>) -> Result<RegionOutput, RegionErro
                 // before they leave, so a column-major layout looked right on every fixture that
                 // has one; it would not have on a caller reading an unsymmetrised matrix.
                 let at = i_slot * k + j_slot + k * k * s;
-                adj_spatial[at] = if unique_sorted(&near, &in_long).len() as i64 >= inp.k_min as i64
-                {
-                    1.0
-                } else {
-                    0.0
-                };
-                adj_contact[at] =
-                    if unique_sorted(&near, &in_contact).len() as i64 >= inp.k_min as i64 {
+                let (n_long, long_set) = in_long.unique_neighbours(&near);
+                let (n_contact, _) = in_contact.unique_neighbours(&near);
+                let at_least = |count: usize| {
+                    if count as i64 >= inp.k_min as i64 {
                         1.0
                     } else {
                         0.0
-                    };
-                // `knn.i <- unique(as.vector(nn.ranked[idx.i, ]))`, then
-                // `length(intersect(knn.i, unique(qout$index[idx])))`. `nn.ranked`'s columns are
-                // sample-local positions, as is `qout$index`, so the two are comparable.
-                let kk = inp.contact_knn_k.unwrap_or(1);
-                let mut knn_i: Vec<usize> = Vec::new();
-                for r in 0..idx_i.len() {
-                    let local = idx_k.iter().position(|&x| x == idx_i[r]).unwrap();
-                    for c in 0..kk {
-                        knn_i.push(nn_ranked[s][local * kk + c]);
                     }
+                };
+                adj_spatial[at] = at_least(n_long);
+                adj_contact[at] = at_least(n_contact);
+                // `knn.i <- unique(as.vector(nn.ranked[idx.i, ]))`, then
+                // `length(intersect(knn.i, unique(qout$index[idx])))`. `nn.ranked` holds positions
+                // within the *sample*, `qout$index` positions within group *j* of it: upstream
+                // intersects two different index spaces, and the count is reproduced as it is.
+                // An all-`NA` selection intersects nothing.
+                let kk = if knn_active {
+                    inp.contact_knn_k.unwrap_or(1)
+                } else {
+                    1
+                };
+                let mut knn_i: Vec<usize> = Vec::with_capacity(idx_i.len() * kk);
+                for &cell in &idx_i {
+                    let local = local_pos[cell];
+                    knn_i.extend_from_slice(&nn_ranked[s][local * kk..local * kk + kk]);
                 }
                 knn_i.sort_unstable();
                 knn_i.dedup();
-                let long_set = unique_sorted(&near, &in_long);
-                let inter = knn_i.iter().filter(|x| long_set.contains(x)).count() as i64;
+                let inter = knn_i
+                    .iter()
+                    .filter(|x| long_set.binary_search(x).is_ok())
+                    .count() as i64;
                 adj_knn[at] = if inter >= kmin_contact { 1.0 } else { 0.0 };
-                d_spatial[at] = trimmed_mean(&dist, 0.1, true);
+                // `mean(x, trim = 0.1, na.rm = TRUE)` of all-`NA` distances drops them all: `NaN`.
+                d_spatial[at] = if dist_na {
+                    f64::NAN
+                } else {
+                    trimmed_mean(&dist, 0.1, true)
+                };
             }
         }
     }
@@ -917,13 +1032,12 @@ fn symmetrize_mean(m: Vec<f64>, k: usize) -> Vec<f64> {
 pub enum RegionError {
     /// `stop("Please check the documentation of `computeCommunProb` and provide the value of either `contact.range` or `contact.knn.k`")`
     NeedsContactRangeOrKnn,
-    /// `ratio` or `tol` has some length other than 1 or `nlevels(samples)`. A length-1 vector is
-    /// *not* this error: R recycles it, so it is the normal way to pass one value for every
-    /// sample. Anything else short is refused, where upstream would read `NA` from the recycled
-    /// vector and silently produce `NaN` distances.
-    RatioOrTolTooShort { need: usize },
     /// No samples or no groups.
     NoSamplesOrGroups,
+    /// A sample has too few cells for `findKNN(k = contact.knn.k)` under Annoy. Upstream caps `k`
+    /// and then assigns a mis-shaped matrix into `nn.ranked`; the R shim hands the call to
+    /// upstream instead of reproducing that.
+    KnnSampleTooSmall { need: usize },
 }
 
 impl std::fmt::Display for RegionError {
@@ -934,13 +1048,11 @@ impl std::fmt::Display for RegionError {
                 "Please check the documentation of `computeCommunProb` and provide the value of \
                  either `contact.range` or `contact.knn.k`"
             ),
-            RegionError::RatioOrTolTooShort { need } => {
-                write!(
-                    f,
-                    "`ratio` and `tol` must have one entry per sample ({need})"
-                )
-            }
             RegionError::NoSamplesOrGroups => write!(f, "no samples or no cell groups"),
+            RegionError::KnnSampleTooSmall { need } => write!(
+                f,
+                "every sample needs at least {need} cells for contact.knn.k under Annoy"
+            ),
         }
     }
 }

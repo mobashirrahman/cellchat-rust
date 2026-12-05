@@ -1345,7 +1345,8 @@ pub fn spatial_fdist(x: Vec<f64>, n: i32, d: i32) -> Vec<f64> {
     r_core::spatial::fdist(&x, n, d)
 }
 
-/// `computeRegionDistance`, with the exact k-d tree in place of `AnnoyParam`.
+/// `computeRegionDistance`. `exact = FALSE` is upstream's `AnnoyParam()` search, reproduced bit
+/// for bit; `exact = TRUE` is the k-d tree behind `cellchatrs_computeRegionDistance_exact`.
 ///
 /// Marshalling only; every decision lives in `r_core::spatial::region_distance`.
 ///
@@ -1375,6 +1376,7 @@ pub fn spatial_region_distance(
     contact_range: Option<f64>,
     contact_knn_k: Option<i32>,
     do_symmetric: bool,
+    exact: bool,
 ) -> List {
     use extendr_api::List;
     let (n, d) = (n as usize, d as usize);
@@ -1404,6 +1406,11 @@ pub fn spatial_region_distance(
         contact_range,
         contact_knn_k: contact_knn_k.map(|v| v.max(0) as usize),
         do_symmetric,
+        nn: if exact {
+            r_core::spatial::NnBackend::KdTree
+        } else {
+            r_core::spatial::NnBackend::Annoy
+        },
     };
     match r_core::spatial::region_distance(&inp) {
         // The two error paths come back as `__error`, like every other kernel here: `extendr` 0.9

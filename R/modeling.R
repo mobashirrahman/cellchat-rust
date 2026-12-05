@@ -1055,7 +1055,6 @@ subsetData <- function(object, features = NULL) {
 ## Each entry is a real behavioural difference, not a stylistic one, and each is on the
 ## critical path for the drop-in claim.
 NOT_PORTED <- c(
-  spatial        = "computeRegionDistance preserves the original Annoy algorithm; cellchatrs_computeRegionDistance_exact is an explicit alternative, outside the compatibility contract",
   rankNet        = "rankNet(mode = 'comparison') is Rust-backed for the information flow and stays in R for `format`/row assembly, as does rankNetPairwise's data-frame construction; `rankNetPairwise`'s ordering is Rust. mergeCellChat is still R throughout",
   mergeCellChat  = "mergeCellChat: still R throughout -- a list of S4 objects, slot combination and net reindexing, with no arithmetic to move",
   oeg_fast       = "identifyOverExpressedGenes(do.fast = TRUE): presto, a different algorithm, falls back",
@@ -1071,7 +1070,8 @@ NOT_PORTED <- c(
 #' loop-carried mutation. See the file header for why the shim does so little, and
 #' `docs/SEMANTICS.md` for the R-isms that are reproduced verbatim.
 #'
-#' `datatype = "spatial"` routes to the pinned upstream body; see `NOT_PORTED`.
+#' `datatype = "spatial"` is Rust-backed too: `computeRegionDistance` answers upstream's `AnnoyParam()`
+#' searches from `r-core::annoy`, bit for bit.
 #'
 #' `raw.use = FALSE` is Rust-backed. It reads `object@data.smooth` rather than
 #' `object@data.signaling` and then takes exactly the same path, because upstream's own
@@ -2037,7 +2037,8 @@ computeCellDistance <- function(coordinates, interaction.range = NULL, ratio = N
 }
 
 ## ---------------------------------------------------------------------------------------
-## `computeRegionDistance`, backed by Rust with the exact k-d tree in place of `AnnoyParam`.
+## `computeRegionDistance`, backed by Rust: upstream's `AnnoyParam()` search reproduced bit for
+## bit, or the exact k-d tree as an explicit alternative.
 ## ---------------------------------------------------------------------------------------
 
 #' The pinned upstream `computeRegionDistance`, verbatim.
@@ -2046,24 +2047,51 @@ cellchatrs_upstream_computeRegionDistance <- function(...) {
   get("computeRegionDistance", envir = cellchatrs_upstream_cached())(...)
 }
 
-#' Spatial distances with the original Annoy nearest-neighbour algorithm.
-#' @export
-computeRegionDistance <- function(coordinates, meta,
-                                  interaction.range = NULL, ratio = NULL, tol = NULL,
-                                  k.min = 10, contact.dependent = TRUE,
-                                  contact.range = NULL, contact.knn.k = NULL,
-                                  do.symmetric = TRUE) {
-  cellchatrs_upstream_computeRegionDistance(coordinates, meta, interaction.range,
-    ratio, tol, k.min, contact.dependent, contact.range, contact.knn.k, do.symmetric)
+## Why the Rust path declines a call, or `NULL` when it accepts it. Each refusal is an input where
+## upstream's answer comes from R semantics rather than from arithmetic -- recycling, `NA`
+## propagation, a matrix that `[` drops to a vector -- and reproducing those is not worth a
+## second implementation when upstream is right here. `nlevels()` and `levels()` are read from the
+## factors, so non-factor `group`/`samples` are declined too.
+.cellchatrs_region_decline <- function(coordinates, meta, interaction.range, ratio, tol, k.min,
+                                       contact.dependent, contact.range, contact.knn.k,
+                                       do.symmetric) {
+  scalar_num <- function(x) is.numeric(x) && length(x) == 1L && is.finite(x)
+  ## Any length: `ratio[k]` past the end is `NA`, which the core reproduces. Non-finite entries
+  ## are declined -- an `NA` *inside* the vector is a different path through `unique()`.
+  per_sample <- function(x) is.null(x) || (is.numeric(x) && length(x) >= 1L && all(is.finite(x)))
+  flag <- function(x) is.logical(x) && length(x) == 1L && !is.na(x)
+  whole <- function(x, lo) scalar_num(x) && x == round(x) && x >= lo
+  if (!is.matrix(coordinates) || !is.numeric(coordinates) || ncol(coordinates) < 1L ||
+      !all(is.finite(coordinates))) return("coordinates are not a finite numeric matrix")
+  group <- meta$group
+  samples <- meta$samples
+  if (!is.factor(group) || !is.factor(samples)) return("meta$group or meta$samples is not a factor")
+  if (length(group) != nrow(coordinates) || length(samples) != nrow(coordinates))
+    return("meta does not have one row per coordinate")
+  if (anyNA(group) || anyNA(samples)) return("meta$group or meta$samples has NA")
+  if (nlevels(group) == 0L || nlevels(samples) == 0L) return("no group or sample levels")
+  if (!is.null(interaction.range) && !scalar_num(interaction.range))
+    return("interaction.range is not one finite number")
+  if (!is.null(contact.range) && !scalar_num(contact.range))
+    return("contact.range is not one finite number")
+  if (!per_sample(ratio) || !per_sample(tol)) return("ratio or tol is not a finite numeric vector")
+  if (!whole(k.min, 0)) return("k.min is not a non-negative whole number")
+  if (!flag(contact.dependent) || !flag(do.symmetric))
+    return("contact.dependent or do.symmetric is not TRUE/FALSE")
+  if (!is.null(contact.knn.k)) {
+    if (!whole(contact.knn.k, 1)) return("contact.knn.k is not a positive whole number")
+    ## `findKNN` caps `k` at `n - 1` per sample and `nn.ranked[idx.k, ] <-` then recycles or
+    ## rejects the narrower matrix; a one-cell sample has already dropped to a vector by then.
+    if (contact.dependent && any(tabulate(as.integer(samples), nlevels(samples)) <= contact.knn.k))
+      return("a sample has no more cells than contact.knn.k")
+  }
+  NULL
 }
 
-#' Exact spatial distances, an explicit alternative to CellChat compatibility.
-#' @export
-cellchatrs_computeRegionDistance_exact <- function(coordinates, meta,
-                                  interaction.range = NULL, ratio = NULL, tol = NULL,
-                                  k.min = 10, contact.dependent = TRUE,
-                                  contact.range = NULL, contact.knn.k = NULL,
-                                  do.symmetric = TRUE) {
+## Both public entry points marshal through here; only the neighbour backend differs.
+.cellchatrs_region_rust <- function(coordinates, meta, interaction.range, ratio, tol, k.min,
+                                    contact.dependent, contact.range, contact.knn.k,
+                                    do.symmetric, exact) {
   group <- meta$group
   samples <- meta$samples
   ## `levels(factor)`, not `unique(as.character(x))`. Upstream sizes its arrays with
@@ -2081,7 +2109,7 @@ cellchatrs_computeRegionDistance_exact <- function(coordinates, meta,
 
   ## `as.numeric()` on a matrix is column-major; the core indexes row-major. Same trap as
   ## `computeCellDistance`, and unlike it here the transpose is *not* invisible -- it moves every
-  ## cell to a different place and the k-d tree answers confidently about the wrong layout.
+  ## cell to a different place and the search answers confidently about the wrong layout.
   res <- spatial_region_distance(
     as.numeric(t(coordinates)), nrow(coordinates), ncol(coordinates),
     group_levels, gi, samples_levels, si,
@@ -2096,7 +2124,8 @@ cellchatrs_computeRegionDistance_exact <- function(coordinates, meta,
     contact_dependent = isTRUE(contact.dependent),
     contact_range = contact.range,
     contact_knn_k = if (is.null(contact.knn.k)) NULL else as.integer(contact.knn.k),
-    do_symmetric = isTRUE(do.symmetric))
+    do_symmetric = isTRUE(do.symmetric),
+    exact = exact)
   if (!is.null(res[["__error"]])) stop(res[["__error"]], call. = FALSE)
 
   k <- length(group_levels)
@@ -2104,10 +2133,62 @@ cellchatrs_computeRegionDistance_exact <- function(coordinates, meta,
   ## -- so with a declared-but-absent level the names do **not** line up with the data, because
   ## upstream's loop writes A's row into slot 1 while labelling it with the first level. That
   ## mislabelling is reproduced rather than corrected; see `region_distance` in the Rust core.
-  d.spatial <- matrix(res[["d_spatial"]], nrow = k, ncol = k,
+  ##
+  ## `byrow = TRUE`: the core returns both matrices row-major and `matrix()` fills column-major.
+  ## With `do.symmetric = TRUE` both are symmetric and the transpose is invisible; with
+  ## `do.symmetric = FALSE` `adj.contact` is not, and neither is `d.spatial`'s `NaN` mask (it comes
+  ## from the unsymmetrised `adj.spatial`). Filling column-major returned their transposes, and
+  ## only a differential test with `do.symmetric = FALSE` could see it.
+  d.spatial <- matrix(res[["d_spatial"]], nrow = k, ncol = k, byrow = TRUE,
                       dimnames = list(group_levels, group_levels))
-  adj.contact <- matrix(res[["adj_contact"]], nrow = k, ncol = k)
+  adj.contact <- matrix(res[["adj_contact"]], nrow = k, ncol = k, byrow = TRUE)
   list(d.spatial = d.spatial, adj.contact = adj.contact)
+}
+
+#' Spatial distances with the original Annoy nearest-neighbour algorithm.
+#'
+#' Upstream's `computeRegionDistance`, with `BiocNeighbors::queryKNN`/`findKNN` under
+#' `AnnoyParam()` reproduced bit for bit in Rust (`r-core::annoy`). The result is `identical()` to
+#' upstream's. Inputs whose upstream answer depends on R recycling or coercion rather than on the
+#' computation (see `.cellchatrs_region_decline`) are answered by pinned upstream, with a warning.
+#' @export
+computeRegionDistance <- function(coordinates, meta,
+                                  interaction.range = NULL, ratio = NULL, tol = NULL,
+                                  k.min = 10, contact.dependent = TRUE,
+                                  contact.range = NULL, contact.knn.k = NULL,
+                                  do.symmetric = TRUE) {
+  upstream <- function() cellchatrs_upstream_computeRegionDistance(coordinates, meta,
+    interaction.range, ratio, tol, k.min, contact.dependent, contact.range, contact.knn.k,
+    do.symmetric)
+  if (tolower(Sys.getenv("CELLCHATRS_FALLBACK", "0")) %in% c("1", "true", "yes", "on")) {
+    return(upstream())
+  }
+  ## Upstream's own guard, raised by upstream so the condition is upstream's.
+  if (isTRUE(contact.dependent) && is.null(contact.range) && is.null(contact.knn.k)) {
+    return(upstream())
+  }
+  why <- .cellchatrs_region_decline(coordinates, meta, interaction.range, ratio, tol, k.min,
+                                    contact.dependent, contact.range, contact.knn.k, do.symmetric)
+  if (!is.null(why)) {
+    warning(sprintf("cellchatrs: computeRegionDistance answered from upstream (%s)", why),
+            call. = FALSE)
+    return(upstream())
+  }
+  .cellchatrs_region_rust(coordinates, meta, interaction.range, ratio, tol, k.min,
+                          contact.dependent, contact.range, contact.knn.k, do.symmetric,
+                          exact = FALSE)
+}
+
+#' Exact spatial distances, an explicit alternative to CellChat compatibility.
+#' @export
+cellchatrs_computeRegionDistance_exact <- function(coordinates, meta,
+                                  interaction.range = NULL, ratio = NULL, tol = NULL,
+                                  k.min = 10, contact.dependent = TRUE,
+                                  contact.range = NULL, contact.knn.k = NULL,
+                                  do.symmetric = TRUE) {
+  .cellchatrs_region_rust(coordinates, meta, interaction.range, ratio, tol, k.min,
+                          contact.dependent, contact.range, contact.knn.k, do.symmetric,
+                          exact = TRUE)
 }
 
 #' The pinned upstream `rankNetPairwise`, verbatim.

@@ -26,6 +26,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub mod aggregate;
+pub mod annoy;
 pub mod centrality;
 pub mod db;
 pub mod de;
