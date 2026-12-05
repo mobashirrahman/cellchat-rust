@@ -5,7 +5,7 @@ artifact that produced it; a claim without a pointer is a claim withdrawn.*
 
 *Status: the implementation, the parity harness and CI are complete and green. The R
 package installs as `cellchatrs` and runs independently of the original, beside which it
-can be installed. `parity.json` reports 148 of 148 quantities at a
+can be installed. `parity.json` reports 150 of 150 quantities at a
 passing rung — including the two-installed-packages gate, run against the original
 installed beside it on R 4.3.3 — plus 12 alternative-algorithm checks. The numbers below are from the pinned upstream commit
 `75253cd0c9e68410e6e721a6d3a0419a1d7e358f` and are reproduced by the CI jobs named in
@@ -16,18 +16,19 @@ installed beside it on R 4.3.3 — plus 12 alternative-algorithm checks. The num
 CellChat inference is dominated (92--96% of pipeline time) by its bootstrap aggregation
 kernel. We reimplemented the package's numeric surface in Rust (`r-core`, zero R
 dependency) behind an R package that exports matching inference entry points, and
-verify it with 160 machine-checkable parity quantities: `identical()` on whole S4 objects
+verify it with 150 machine-checkable parity quantities: `identical()` on whole S4 objects
 across a 200-configuration matrix, an installed-shim differential gate (427 comparisons),
 metamorphic and fuzz suites, an independent-RNG stream (120 seeds), a full tutorial
 reproduction, and a standalone CLI checked against upstream over 14 configurations (231
 comparisons). On the authors' own human-skin (7,563 cells) and mouse-wound (21,557 cells)
 datasets at the tutorial default `nboot = 100`, the full pipeline runs **16.7x** and
 **9.7x** faster (kernel alone: 42.1x and 26.1x, all with bootstrap CIs), with 1,207,952
-`Prob` values at maximum absolute difference exactly zero. We further report two
-corrections the evidence forced: upstream's approximate spatial neighbour search carries a
-reproducible bias (19.6% of `Prob` entries move, 1.0% of peak), and its `Prob` scores are
-unbounded above (max 2025.1), so neither "probability" language nor downsampling for
-runtime reasons survives measurement.
+`Prob` values at maximum absolute difference exactly zero. The spatial path reproduces
+upstream's approximate (Annoy) neighbour search bit for bit, because Annoy proved
+deterministic; we report, without correcting it, that its answer differs from the exact
+neighbours in 19.6% of `Prob` entries (1.0% of peak) on the authors' visium data. Upstream's
+`Prob` scores are also unbounded above (max 2025.1), so neither "probability" language nor
+downsampling for runtime reasons survives measurement.
 
 ## Introduction
 
@@ -44,7 +45,7 @@ kernel, an R package exports the matching inference entry points, and everything
 plotting, the Shiny app, database curation -- stays upstream R code by explicit scope
 decision. The contribution is therefore not a new method but a verified claim: *the same
 numbers, faster, with the verification machine-readable*. The parity ledger
-(`parity.json`, 160 quantities, each naming the test that pins it and the rung achieved)
+(`parity.json`, 150 quantities, each naming the test that pins it and the rung achieved)
 is part of the deliverable, not an appendix to it.
 
 ## Results
@@ -125,26 +126,37 @@ back to back in one process on the same machine, so contention moves them togeth
 are the robust quantity here, the absolute seconds are the soft ones. A reproduction should expect
 to match the ratio more closely than the seconds, and should use a quieter host than this one had.
 The visium row
-covers the spatial path (`distance.use = TRUE`, exact k-d tree); its `Prob` output is
-*not* bit-identical by design (see next section), and the benchmark asserts consistency
-with the measured Annoy divergence (max abs diff 0.00177, matching the recorded
-0.001775) rather than identity. The pipeline column is quoted first deliberately: the kernel is 92--96% of upstream's pipeline, and
+covers the spatial path (`distance.use = TRUE`). Its timings were taken when the port used an
+exact k-d tree there; the port now reproduces upstream's Annoy search and the benchmark asserts
+`identical()` on the whole `net` (see next section). The neighbour search is milliseconds of a
+0.30 s kernel on either path, but the row is quoted from the earlier run until it is re-timed on
+a quiet host. The pipeline column is quoted first deliberately: the kernel is 92--96% of upstream's pipeline, and
 the remaining $\sim$10 s (I/O, preprocessing, presto-backed over-expression analysis at
 $\sim$1x on both sides) is a floor no kernel accelerates. The Amdahl column states the
 ceiling the measured shares imply. Strong scaling of the kernel is 4.9x at 8 threads
 (61% efficiency; 16 threads regress on SMT).
 
-### The spatial correction
+### The spatial neighbour search
 
-Upstream finds spatial neighbours with an approximate index (`BiocNeighbors::queryKNN`
-with `AnnoyParam`). The port uses an exact k-d tree (lowest-index tie-break, stated).
-On the authors' mouse-cortex visium data (1,073 spots, 8 types, 437 pairs, `nboot=100`):
-the exact tree and Annoy differ in 42 of 64 inter-group distances (2.8% max) and 1,682
-of 8,576 `Prob` entries (19.6%; 1.0% of peak) -- while Annoy agrees with *itself*
-exactly. The approximation is therefore a systematic bias, not noise: a reproducible
-wrong answer that no user workflow would surface. The exact tree is also 274x faster on
-the query itself (8.5 ms vs 2.34 s), because a 2-D exact index over a thousand points
-never needed approximation.
+Upstream finds spatial neighbours with an approximate index (`BiocNeighbors::queryKNN` /
+`findKNN` with `AnnoyParam`). An earlier version of the port replaced it with an exact k-d tree
+and reported the difference as a correction. On the authors' mouse-cortex visium data (1,073
+spots, 8 types, 437 pairs, `nboot = 100`) the two differ in 42 of 64 inter-group distances (2.8%
+max) and 1,682 of 8,576 `Prob` entries (19.6%; 1.0% of peak). Annoy, however, agrees with itself
+exactly: in BiocNeighbors 1.20 its seed is fixed (Kiss64, default seed), its storage is `f32`, and
+the compiled library uses no FMA. A deterministic oracle can be reproduced, so the port now does:
+`r-core::annoy` rebuilds the 50-tree index bit for bit, including the root rescan Annoy performs
+when an index is saved and reloaded and the tie order of its search heap. It is verified on a 22-case
+corpus generated by BiocNeighbors itself, on 400 randomized `computeRegionDistance` configurations
+against pinned upstream (364 `identical()`, 36 identical errors), and on the visium data, where the
+whole spatial `net` is now `identical()`. That differential gate also found five bugs in the
+earlier spatial path, among them `ratio[k]` recycled where R yields `NA`, and transposed outputs
+under `do.symmetric = FALSE`.
+
+The measured difference from exact neighbours is a property of upstream, and we report it rather
+than silently correct it: a user of CellChat gets Annoy's answer, and so does a user of this port.
+The exact k-d tree remains available as `cellchatrs_computeRegionDistance_exact`, outside the
+parity claim, for anyone who wants the true nearest neighbours.
 
 ### The downsampling correction
 
@@ -160,10 +172,12 @@ claims nothing beyond it.
 `Prob` scores are unbounded above (observed max 2025.1: agonist/antagonist terms are
 plain sums, and only the Hill term is bounded by 1), so "probability" language about
 them is wrong upstream and remains wrong here -- the port reproduces the scores, not
-the name. Four centrality measures (`hub`, `authority`, `eigen`, `page_rank`) call
-igraph directly: they are iterative solvers whose output varies run to run, so
-reimplementing them would trade identical-by-construction for version-fragile
-reimplementation; degrees, strengths and betweenness are ported bit-exact. The fast
+the name. Three centrality measures (`hub`, `authority`, `eigen`) call igraph directly:
+they are ARPACK solves whose start vector comes from R's RNG (identical under a fixed seed,
+varying by up to 3e-14 across seeds) and whose arithmetic runs through R's BLAS/LAPACK, so a
+reimplementation could match upstream only on hosts with the reference BLAS. Degrees,
+strengths, betweenness and `page_rank` (PRPACK's direct solve, which draws no RNG) are
+ported bit-exact. The fast
 over-expression path delegates to presto (a normal approximation, not a faster
 Wilcoxon): both branches select the same features on fixtures, with p-values agreeing
 to $3.8\times 10^{-3}$ and no threshold crossing -- but they are different statistics,

@@ -23,6 +23,11 @@ Not yet tagged; changes since `v0.1.0`.
   configurations against pinned upstream, and the spatial `computeCommunProb` on the authors'
   visium data, whose `net` was previously off in 1,682 of 8,576 `Prob` entries, now `identical()`.
   The exact k-d tree remains as `cellchatrs_computeRegionDistance_exact`.
+- `page_rank` centrality is Rust-backed: PRPACK's Gaussian-elimination solve reproduced bit for bit
+  (72 corpus cases, 600 random graphs `identical()` to igraph 2.3.4), used with igraph 2.3.x and
+  handed to igraph otherwise. The 0.1.0 note below was wrong about why: the centrality solvers do not
+  vary run to run on their own. `hub`, `authority` and `eigen` depend on R's RNG state (identical
+  under a fixed seed) and on R's BLAS, so they still call igraph; `page_rank` uses neither.
 - Fixed in the spatial path, all found by that differential gate: `ratio[k]`/`tol[k]` past the
   end are `NA` as in R, not recycled; a `NULL` `interaction.range` selects nothing rather than
   everything; a `NULL` `tol` with a non-`NULL` `ratio` no longer panics; `contact.knn.k` builds
@@ -30,10 +35,9 @@ Not yet tagged; changes since `v0.1.0`.
   returned `adj.contact` and `d.spatial` are no longer transposed (this also affected
   `cellchatrs_computeRegionDistance_exact`).
 - `parity.json` separates compatibility quantities from alternative-algorithm checks: 150
-  quantities, 149 at a passing rung, plus 12 checks of the exact spatial path.
-  `package.independent_dropin` needs the original installed beside this package and is
-  untested in this ledger: it compares spatial output, which changed, so its earlier pass no
-  longer applies.
+  quantities, all 150 at a passing rung, plus 12 checks of the exact spatial path.
+  `package.independent_dropin` was rerun after the spatial change against the original installed
+  beside this package: 25 byte comparisons and 109 public signatures match.
 
 # cellchatrs 0.1.0
 
