@@ -255,8 +255,10 @@ QUANTITIES: list[tuple[str, str, str, str]] = [
     ("analysis.centrality_deterministic",
      "unweighted degrees, weighted strengths (plain sequential f64 in edge-ID order, not R's "
      "long-double rowSums) and Brandes betweenness (Dijkstra with dist-plus-one encoding, exact "
-     "2-way-heap tie rules, epsilon comparisons at 1e-10) against installed igraph 2.3.4 on a "
-     "77-case corpus incl. 6 real tutorial slices, plus igraph's exact NA/positivity messages",
+     "2-way-heap tie rules, epsilon comparisons at 1e-10) and page_rank (PRPACK's Gaussian-"
+     "elimination path: target-ordered weight normalisation by reciprocal, unpivoted elimination, "
+     "Kahan-compensated normalisation) against installed igraph 2.3.4 on a 77-case corpus incl. 6 "
+     "real tutorial slices, plus igraph's exact NA/positivity messages",
      "cargo test --release -p r-core --test centrality_parity", "exact"),
     ("spatial.kdtree_tie_break", "ties break to the lower index, which unique() makes observable downstream",
      "cargo test --release -p r-core --test spatial_parity", "exact"),
@@ -487,10 +489,9 @@ GAPS: dict[str, str] = {
     # The centrality measures over the `netP` slot are a separate numeric surface in `analysis.R`
     # and not a wrapper around anything already ported, so they are listed as their own gap.
     # igraph 2.3.4 is installed and `netAnalysis_computeCentrality` is reachable, so this is not
-    # blocked on a dependency -- it is unported work. Note that `hub_score`, `authority_score`,
-    # `eigen_centrality` and `page_rank` are igraph solver outputs (HITS power iteration, ARPACK,
-    # PRPACK); bit-parity with those means delegating to igraph rather than reimplementing them, and
-    # that is the design decision still to be made and recorded.
+    # blocked on a dependency -- it is unported work. (Since done: `hub_score`, `authority_score` and
+    # `eigen_centrality` are ARPACK solves seeded from R's RNG and stay delegated to igraph;
+    # `page_rank` is PRPACK's direct GE solve, a pure function of the input, and is ported.)
     # `do.fast = TRUE` is gated and measured, not a gap. What is *not* done is a reimplementation of
     # presto's normal approximation, and the reason is recorded rather than asserted: matching a C++
     # implementation bit-for-bit means matching its rank-sum statistic, its tie correction, whether it
@@ -612,12 +613,13 @@ R_GATES: list[tuple[str, str, str, str]] = [
     ),
     (
         "analysis.netP_centrality",
-        "netAnalysis_computeCentrality assembled from Rust deterministic measures plus igraph "
-        "solvers plus upstream's sna tryCatch, identical() on real pathway slices with both sides "
-        "seeded identically, with the NA/NaN matrix error and the tiny-weights warning verified "
-        "byte for byte. hub/authority/eigen/page_rank stay delegated: those solvers disagree with "
-        "themselves across runs, so bit-parity with them is meaningless -- identical by "
-        "construction (same package, same call) instead of by reimplementation",
+        "netAnalysis_computeCentrality assembled from Rust measures (degrees, strengths, "
+        "betweenness, page_rank) plus igraph's ARPACK solvers plus upstream's sna tryCatch, "
+        "identical() on real pathway slices with both sides seeded identically, with the NA/NaN "
+        "matrix error and the tiny-weights warning verified byte for byte; the Rust page_rank "
+        "identical() to igraph's on 600 random graphs. hub/authority/eigen stay delegated: their "
+        "ARPACK start vector is drawn from R's RNG and their arithmetic runs through R's "
+        "BLAS/LAPACK, so they are called in upstream's RNG order -- identical by construction",
         "tests/parity/check_centrality.R",
         "identical",
     ),

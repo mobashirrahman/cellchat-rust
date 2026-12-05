@@ -1430,6 +1430,14 @@ and the tiny-weights warning. `sna::flowbet`/`infocent` run for real on both sid
 own `tryCatch`, copied verbatim). `check_centrality.R`: 17/17, and the tutorial exercises the
 whole chain end to end.
 
+
+> **Superseded in part (0.2.0).** The "disagrees with itself across runs" premise was a statement
+> about the RNG seed: the three ARPACK measures are identical under a fixed seed and only vary with
+> it, and `page_rank` never varies. `page_rank` is now ported (PRPACK's GE path, bit for bit against
+> igraph 2.3.4, used only with igraph 2.3.x); `hub`/`authority`/`eigen` stay in igraph because a
+> bit-exact port would have to reproduce ARPACK through R's BLAS/LAPACK and would differ on
+> OpenBLAS/MKL hosts. See `docs/SEMANTICS.md`, "Centrality".
+
 ### The standalone CLI
 
 The objective requires `r-core` to ship "as a standalone library/CLI so the numerics are usable without

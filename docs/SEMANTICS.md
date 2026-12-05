@@ -1975,23 +1975,34 @@ happens, and only a table with a repeated group can tell those apart.
 
 ## Centrality: what is ported, what is delegated, and why the split is where it is
 
-Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Seven are pure
-functions of the input and live in `r-core::centrality`; four stay in R and call igraph directly.
+Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Six are pure
+functions of the input and live in `r-core::centrality`; three stay in R and call igraph directly;
+two are `sna` calls inside upstream's own `tryCatch`.
 The split is not a judgment about difficulty -- it is forced by measurement, and the measurement is
 gated (`tests/parity/check_centrality.R` asserts it) so the justification cannot rot while the code
 changes around it.
 
-**`hub_score`, `authority_score`, `eigen_centrality` and `page_rank` disagree with themselves.**
-Run each twice on identical input with no seed set and at least hub/eigen/authority come back
-different -- HITS power iteration, ARPACK and PRPACK all draw start vectors or stop on tolerances
-that are not reproducible across runs. (`page_rank` happened to agree on the probe graphs; it stays
-delegated anyway, because PRPACK is version-sensitive iterative code and a port would trade
-identical-by-construction for a reimplementation that breaks the next time igraph retunes a
-tolerance.) Bit-parity with a nondeterministic oracle is meaningless: a golden would pin one draw,
-and a passing test would prove the port equals *a* draw rather than *the* computation. So those four
-are the same package, the same function, the same input -- identical by construction -- and the gate
-seeds both sides identically before comparing the assembled list, so any remaining difference is in
-what the shim hands igraph or in the Rust measures, which is what is under test.
+**`hub_score`, `authority_score` and `eigen_centrality` depend on the RNG; `page_rank` does not.**
+An earlier version of this section said all four "disagree with themselves across runs". Measured
+properly, that was a statement about the seed, not the computation: the three ARPACK measures draw
+their start vector from R's RNG (each call advances `.Random.seed`), so under a fixed seed they are
+identical, across calls and across processes, and under a different seed they move by up to
+~3e-14 (300 random networks). They are deterministic functions of (input, RNG state). They still stay
+in igraph, for a different reason: their arithmetic is ARPACK plus the LAPACK/BLAS that R links. A
+bit-exact port would have to carry ARPACK and reference LAPACK, and would then *disagree* with
+upstream on every host whose R uses OpenBLAS or MKL. Calling igraph, in upstream's order so the RNG
+stream lines up, is identical on every host by construction; the gate seeds both sides identically.
+
+`page_rank` draws no RNG and is seed-independent (measured, and asserted by the gate). With no
+personalisation and fewer than 128 vertices, PRPACK solves `(I - 0.85 M) x = 1/n` by Gaussian
+elimination without pivoting and normalises with a Kahan-compensated sum -- a direct solve, not an
+iteration, so it has no tolerance to retune. It is ported (`r-core::centrality::page_rank`): weights
+normalised per source in target order and *multiplied* by the reciprocal sum (dividing changes the
+bits), the elimination and back-substitution line for line, `-0.0` kept for non-edges. Verified
+bitwise on 72 corpus cases and `identical()` on 600 random graphs up to 127 vertices; both mutation
+controls (divide instead of multiply, plain instead of compensated sum) fail the corpus. The shim
+uses it only with igraph 2.3.x, the verified version; any other igraph, 128+ vertices, or a negative
+or non-finite weight is handed to `igraph::page_rank` itself.
 
 **Strength is plain sequential `f64` accumulation in edge-ID order -- not R's `rowSums`.**
 `strength_all` iterates edges `0..E-1` accumulating `res[from] += weight`. Edge IDs follow

@@ -1652,8 +1652,8 @@ pub fn ranknet_pairwise_orders(
     List::from_pairs(pairs)
 }
 
-/// The deterministic half of `computeCentralityLocal`: unweighted degrees, strengths and
-/// betweenness, from one K×K pathway slice.
+/// The deterministic half of `computeCentralityLocal`: unweighted degrees, strengths,
+/// betweenness and PageRank, from one K×K pathway slice.
 ///
 /// `net` is the slice in **row-major** order -- the caller passes `as.numeric(t(slice))`, because
 /// `as.numeric()` on a matrix is column-major and the core indexes `m[row * k + col]`. Upstream's
@@ -1688,12 +1688,19 @@ pub fn centrality_deterministic(
         Ok(v) => v,
         Err(e) => return kernel_error(e.to_string()),
     };
+    // `None` (n >= 128, or a negative / non-finite weight) travels as NULL: the R side then asks
+    // igraph, so those inputs are igraph's answer by construction.
+    let pr: Robj = match r_core::centrality::page_rank(&net, k, 0.85) {
+        Some(v) => r!(v),
+        None => r!(NULL),
+    };
     list! {
         outdeg_unweighted=r!(det.outdeg_unweighted),
         indeg_unweighted=r!(det.indeg_unweighted),
         outdeg=r!(det.outdeg),
         indeg=r!(det.indeg),
         betweenness=r!(btw),
+        page_rank=pr,
         tiny_weights=r!(tiny),
     }
 }

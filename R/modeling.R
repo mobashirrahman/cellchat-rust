@@ -2345,15 +2345,22 @@ cellchatrs_upstream_netAnalysis_computeCentrality <- function(...) {
 
 #' `netAnalysis_computeCentrality`, with the deterministic measures in Rust.
 #'
-#' Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Four are
-#' iterative solvers whose output is not stable across runs -- `hub_score` (deprecated in igraph
-#' 2.0.3), `authority_score`, `eigen_centrality` (ARPACK) and `page_rank` (PRPACK) all disagree
-#' with themselves on identical input, measured with no seed set. Bit-parity with a
-#' nondeterministic oracle is meaningless, so those four stay in R and call igraph directly --
-#' the same package, the same function, the same input, which is identical by construction rather
-#' than by reimplementation.
+#' Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Three --
+#' `hub_score` (deprecated in igraph 2.0.3), `authority_score` and `eigen_centrality` -- are ARPACK
+#' solves whose start vector is drawn from R's RNG: deterministic for a given `.Random.seed`
+#' (identical across processes, measured), but a different seed moves the answer by up to ~3e-14,
+#' and the arithmetic runs through whatever BLAS/LAPACK R is linked to. Reproducing them bit for
+#' bit would mean porting ARPACK and the reference LAPACK routines it calls, and the port would
+#' still disagree with upstream on any host using OpenBLAS or MKL. So those three call igraph
+#' directly, consuming the RNG in upstream's order -- identical by construction on every host.
 #'
-#' The other seven are pure functions of the input and live in `r-core::centrality`, verified
+#' `page_rank` is different: PRPACK solves a linear system directly, touches no RNG and is a pure
+#' function of the input. It is computed in `r-core::centrality::page_rank` (PRPACK's
+#' Gaussian-elimination path, bit for bit) when igraph is 2.3.x, the version it is verified against,
+#' and the graph has fewer than 128 vertices and no negative or non-finite weight; otherwise igraph
+#' answers.
+#'
+#' The remaining measures are pure functions of the input and live in `r-core::centrality`, verified
 #' bit-for-bit against installed igraph 2.3.4 on a 77-case corpus (`centrality_parity`):
 #' unweighted in/out degrees, weighted strengths (plain sequential `f64` accumulation in edge-ID
 #' order -- *not* R's long-double `rowSums`, which agrees only 3802/4669), and betweenness
@@ -2408,9 +2415,23 @@ netAnalysis_computeCentrality <- function(object = NULL, slot.name = "netP", net
   }
 }
 
-## One pathway network: the five deterministic measures from Rust, the four solver measures from
-## igraph, the two `sna` measures from upstream's own `tryCatch`, assembled in upstream's order
-## under upstream's names.
+## One pathway network: the deterministic measures from Rust (page_rank when igraph is pinned),
+## the three ARPACK measures from igraph, the two `sna` measures from upstream's own `tryCatch`,
+## assembled in upstream's order under upstream's names.
+## `r-core::centrality::page_rank` reproduces PRPACK's Gaussian-elimination path as vendored by
+## igraph 2.3.x, verified bit for bit there (`centrality_parity`, `check_centrality.R`). Any other
+## igraph answers its own `page_rank`, so a version that changed PRPACK cannot make the two differ.
+.cellchatrs_igraph_prpack_pinned <- local({
+  ok <- NULL
+  function() {
+    if (is.null(ok)) {
+      v <- utils::packageVersion("igraph")
+      ok <<- v >= "2.3.0" && v < "2.4.0"
+    }
+    ok
+  }
+})
+
 .cellchatrs_centrality_one <- function(net0) {
   ## `net[,,x]` drops dimensions, so a 1x1xN pathway arrives here as a length-1 *vector*, not a
   ## matrix. Upstream fails on it in `rowSums(net > 0)` -- the first line of its
@@ -2445,7 +2466,16 @@ netAnalysis_computeCentrality <- function(object = NULL, slot.name = "netP", net
   centr$hub <- igraph::hub_score(G)$vector
   centr$authority <- igraph::authority_score(G)$vector
   centr$eigen <- igraph::eigen_centrality(G)$vector
-  centr$page_rank <- igraph::page_rank(G)$vector
+  centr$page_rank <- if (!is.null(res$page_rank) && .cellchatrs_igraph_prpack_pinned()) {
+    pr <- res$page_rank
+    ## igraph's own naming rule (`personalized_pagerank_impl`), not `rownames(net0)`: the graph's
+    ## names come from the matrix's column names.
+    if (igraph::igraph_opt("add.vertex.names") && igraph::is_named(G))
+      names(pr) <- igraph::V(G)$name
+    pr
+  } else {
+    igraph::page_rank(G)$vector
+  }
   igraph::E(G)$weight <- 1 / igraph::E(G)$weight
   centr$betweenness <- named(res$betweenness)
   centr$flowbet <- tryCatch({

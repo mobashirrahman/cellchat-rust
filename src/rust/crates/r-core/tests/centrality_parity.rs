@@ -19,11 +19,12 @@
 //! * Error cases: the port must raise igraph's exact message, `Source:` suffix included, because
 //!   that suffix is part of `conditionMessage()` and the gates compare it.
 //!
-//! Deliberately absent: any assertion on `hub_score` / `authority_score` / `eigen_centrality` /
-//! `page_rank`. Those are iterative solvers whose output differs run to run on identical input
-//! (measured), so a golden pins nothing and a passing test would prove nothing.
+//! * `page_rank`: PRPACK's Gaussian-elimination path, same bitwise treatment.
+//!
+//! Deliberately absent: `hub_score` / `authority_score` / `eigen_centrality`. Those are ARPACK
+//! solves seeded from R's RNG and run through R's BLAS/LAPACK; they stay in igraph.
 
-use r_core::centrality::{betweenness, degrees_strength};
+use r_core::centrality::{betweenness, degrees_strength, page_rank};
 use std::collections::HashMap;
 
 const GOLDEN: &str = include_str!("../../../../../tests/fixtures/centrality_golden.txt");
@@ -322,4 +323,29 @@ fn reciprocal_errors_leave_degrees_and_strength_intact() {
         checked += 1;
     }
     assert!(checked >= 2, "only {checked} reciprocal-error cases");
+}
+
+#[test]
+fn page_rank_matches_igraph_bit_for_bit() {
+    let mut checked = 0;
+    for c in parse() {
+        let Some(want) = c.records.get("page_rank") else {
+            continue;
+        };
+        let got = page_rank(&c.matrix, c.k, 0.85)
+            .unwrap_or_else(|| panic!("{}: igraph recorded a page_rank, port declined", c.name));
+        assert_bits_eq(&c.name, "page_rank", &got, want);
+        checked += 1;
+    }
+    assert!(
+        checked >= 60,
+        "only {checked} cases carried page_rank records"
+    );
+}
+
+#[test]
+fn page_rank_declines_what_prpack_ge_does_not_cover() {
+    assert!(page_rank(&vec![0.5; 128 * 128], 128, 0.85).is_none());
+    assert!(page_rank(&[0.5, -0.1, 0.2, 0.3], 2, 0.85).is_none());
+    assert!(page_rank(&[0.5, f64::INFINITY, 0.2, 0.3], 2, 0.85).is_none());
 }

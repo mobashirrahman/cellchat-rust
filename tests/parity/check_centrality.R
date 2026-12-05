@@ -1,19 +1,18 @@
 # Parity gate for `netAnalysis_computeCentrality`: the split port.
 #
-# Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Four are
-# iterative solvers whose output is not stable across runs -- `hub_score` (deprecated in igraph
-# 2.0.3), `authority_score`, `eigen_centrality` (ARPACK) and `page_rank` (PRPACK) all disagree with
-# themselves on identical input with no seed set (measured below). Bit-parity with a
-# nondeterministic oracle is meaningless, so those four stay in R and call igraph directly. The
-# other seven are pure functions of the input and live in `r-core::centrality`, verified bit-for-bit
-# against installed igraph 2.3.4 on a 77-case corpus (`centrality_parity`).
+# Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Three --
+# `hub_score` (deprecated in igraph 2.0.3), `authority_score`, `eigen_centrality` -- are ARPACK
+# solves seeded from R's RNG: deterministic for a fixed seed, seed-dependent in the last bits, and
+# run through R's BLAS/LAPACK. They stay in R and call igraph directly. The rest -- degrees,
+# strengths, betweenness and `page_rank` (PRPACK's direct GE solve, no RNG) -- live in
+# `r-core::centrality`, verified bit for bit against installed igraph 2.3.4 (`centrality_parity`
+# and section 1b below).
 #
 # What this gate asserts, and what each part would catch:
 #
-#   1. **Solver nondeterminism is real** (probed, not assumed): `hub_score` and `eigen_centrality`
-#      run twice with no seed must disagree at least once across the probe graphs, or the premise
-#      of the split -- that these cannot be golden-tested -- is unproven and the delegation is
-#      unjustified.
+#   1. **The split is measured**: the three ARPACK measures depend on the RNG seed (and are
+#      identical under a fixed one); `page_rank` does not. Then the Rust `page_rank` is compared
+#      `identical()` with igraph's on 600 random graphs, and its fallbacks are checked.
 #   2. **The assembled list is `identical()`** to upstream on real pathway slices, with both sides
 #      seeded identically (same package, same seed, same input -- any remaining difference is in
 #      what the shim hands igraph or in the Rust measures, which is what is under test).
@@ -69,36 +68,67 @@ for (f in c("modeling.R", "analysis.R", "utilities.R", "database.R", "visualizat
 }
 
 ## ---------------------------------------------------------------- 1. the premise
-## Run each solver twice with no seed between the runs. At least one disagreement across the probe
-## graphs is required: if the solvers were deterministic, the split port would be unjustified and a
-## golden corpus would be the honest test instead.
+## What decides which measures are ported, measured rather than assumed:
+##   * `hub_score`, `authority_score`, `eigen_centrality` draw ARPACK's start vector from R's RNG.
+##     Same seed -> identical; different seed -> the answer moves in the last bits. They stay in
+##     igraph, called in upstream's order so the RNG stream lines up.
+##   * `page_rank` touches no RNG and gives the same bits under any seed, so it is ported.
 set.seed(20240503)
 probes <- list()
-for (i in 1:6) {
-  k <- sample(3:7, 1)
-  probes[[i]] <- matrix(runif(k * k), k, k)
+for (i in 1:12) {
+  k <- sample(3:12, 1)
+  probes[[i]] <- matrix(runif(k * k) * (runif(k * k) < 0.7), k, k)
 }
-solver_disagrees <- function(fn) {
-  any(vapply(probes, function(m) {
-    G <- suppressWarnings(igraph::graph_from_adjacency_matrix(m, mode = "directed",
-                                                              weighted = TRUE))
-    !identical(suppressWarnings(fn(G)$vector), suppressWarnings(fn(G)$vector))
-  }, TRUE))
+graph_of <- function(m) suppressWarnings(
+  igraph::graph_from_adjacency_matrix(m, mode = "directed", weighted = TRUE))
+under_seed <- function(fn, seed) lapply(probes, function(m) {
+  set.seed(seed); suppressWarnings(fn(graph_of(m))$vector) })
+consumes_rng <- function(fn) {
+  set.seed(1); s0 <- .Random.seed; suppressWarnings(fn(graph_of(probes[[1]])))
+  !identical(s0, .Random.seed)
 }
-cmp("hub_score disagrees with itself across runs (premise of the split)",
-    solver_disagrees(igraph::hub_score))
-cmp("eigen_centrality disagrees with itself across runs (premise of the split)",
-    solver_disagrees(igraph::eigen_centrality))
-## `page_rank` does NOT disagree with itself here -- measured deterministic on these graphs, so it
-## is reported rather than asserted. It stays delegated anyway: PRPACK is version-sensitive
-## iterative code, and a port would trade identical-by-construction for a reimplementation that
-## breaks the next time igraph retunes its tolerance. The split needs only one nondeterministic
-## solver to be justified, and it has three.
-"page_rank deterministic on probe graphs (stays delegated: PRPACK is version-sensitive)" <- NULL
-cat(sprintf("%-58s %s\n", "page_rank deterministic here; delegated, not ported", "ok"))
-n_cmp <- n_cmp + 1L
-cmp("authority_score disagrees with itself across runs (premise of the split)",
-    solver_disagrees(igraph::authority_score))
+for (nm in c("hub_score", "authority_score", "eigen_centrality")) {
+  fn <- getExportedValue("igraph", nm)
+  cmp(sprintf("%s: same seed, same bits", nm), identical(under_seed(fn, 5), under_seed(fn, 5)))
+  cmp(sprintf("%s: depends on the seed (stays in igraph)", nm),
+      !identical(under_seed(fn, 5), under_seed(fn, 6)) && consumes_rng(fn))
+}
+cmp("page_rank: seed-independent and draws no RNG (ported)",
+    identical(under_seed(igraph::page_rank, 5), under_seed(igraph::page_rank, 6)) &&
+      !consumes_rng(igraph::page_rank))
+
+## ---------------------------------------------------------------- 1b. page_rank, bit for bit
+## `r-core::centrality::page_rank` against `igraph::page_rank(G)$vector` on shapes that exercise
+## every branch of PRPACK's GE path: dangling vertices (zero rows), self-loops, sparse and dense,
+## weights spanning many orders of magnitude, `-0.0` entries (not edges), sizes up to the 127-vertex
+## limit. Inputs outside the path (128+ vertices, a negative weight) must come back NULL so the
+## shim asks igraph. Every comparison is `identical()`.
+pr_rust <- function(m) {
+  res <- cellchatrs:::centrality_deterministic(as.numeric(t(m)), nrow(m))
+  res$page_rank
+}
+set.seed(424242)
+pr_fail <- 0L; pr_n <- 0L
+for (i in 1:600) {
+  k <- c(1:12, 20L, 40L, 64L, 100L, 127L)[sample(17, 1)]
+  dens <- runif(1, 0.05, 1)
+  scale <- 10^runif(k * k, -12, 3)
+  m <- matrix(runif(k * k) * scale * (runif(k * k) < dens), k, k)
+  if (runif(1) < 0.3) diag(m) <- 0
+  if (runif(1) < 0.3) m[sample(k, max(1, k %/% 3)), ] <- 0          # dangling rows
+  if (runif(1) < 0.1) m[m == 0][seq_len(min(3, sum(m == 0)))] <- -0  # negative zeros
+  if (runif(1) < 0.2) m <- round(m, 2)                               # ties
+  pr_n <- pr_n + 1L
+  want <- igraph::page_rank(graph_of(m))$vector
+  got <- pr_rust(m)
+  if (is.null(got) || !identical(want, got)) pr_fail <- pr_fail + 1L
+}
+cmp(sprintf("page_rank identical to igraph on %d random graphs", pr_n), pr_fail == 0L,
+    sprintf("%d differ", pr_fail))
+cmp("page_rank: 128 vertices falls back to igraph",
+    is.null(pr_rust(matrix(runif(128^2), 128))))
+cmp("page_rank: a negative weight falls back to igraph",
+    is.null(pr_rust(matrix(c(0.5, -0.1, 0.2, 0.3), 2))))
 
 ## ---------------------------------------------------------------- 2. assembled list identical()
 ## Real pathway slices from the tutorial object when available, else the corpus matrices: the gate
