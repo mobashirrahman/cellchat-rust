@@ -3,7 +3,7 @@
 ## Trace the actual native binding. A custom object DB works even without disk exports,
 ## so successful output alone cannot prove the Rust kernel was called.
 suppressWarnings(suppressMessages({
-  library(Matrix); library(collapse); library(dplyr); library(CellChat)
+  library(Matrix); library(collapse); library(dplyr); library(cellchatrs)
 }))
 setClass("PChat", representation(
   data.signaling = "matrix", data.smooth = "matrix", idents = "factor", meta = "data.frame",
@@ -42,7 +42,7 @@ quiet <- function(o, ...) {
 ## unknown interaction reaches the extension with a valid export directory, then fails in kernel
 ## database resolution. This makes the Rust and upstream paths observably different.
 stopifnot(!tolower(Sys.getenv("CELLCHATRS_FALLBACK", "0")) %in% c("1", "true", "yes", "on"))
-ns <- asNamespace("CellChat")
+ns <- asNamespace("cellchatrs")
 stopifnot(is.function(get("compute_commun_prob", envir = ns, inherits = FALSE)))
 .cellchatrs_native_probe_count <- 0L
 trace("compute_commun_prob", where = ns,

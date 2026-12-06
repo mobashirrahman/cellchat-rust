@@ -19,7 +19,7 @@
 ^parity\.json$
 ^UPSTREAM\.md$
 ^PLAN\.md$
-^src/CellChat\.so$
+^src/cellchatrs\.so$
 ^tests/parity/check_identical\.R$
 ^[^/]*_[0-9][^/]*\.tar\.gz$
 ^tests/fixtures$

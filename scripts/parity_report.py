@@ -243,14 +243,22 @@ QUANTITIES: list[tuple[str, str, str, str]] = [
      "cargo test --release -p r-core --test spatial_parity", "exact"),
     ("spatial.fdist", "collapse::fdist, the full matrix bit for bit and the dist triangle as a multiset",
      "cargo test --release -p r-core --test spatial_parity", "exact"),
+    ("annoy.biocneighbors_knn",
+     "BiocNeighbors 1.20 queryKNN/findKNN under AnnoyParam(), reproduced bit for bit: Kiss64 "
+     "projections, f32 storage, 50 single-threaded trees, the load-time root rescan, std::pair heap "
+     "order, findKNN's self-removal; 22 point sets incl. duplicates, lattices, 1-d, and the "
+     "degenerate sizes where load finds 100 or 99 roots",
+     "cargo test --release -p r-core --test annoy_parity", "exact"),
     ("spatial.kdtree_exact",
      "the exact k-d tree against exhaustive search: lattice, duplicates, collinear, circle, clusters",
      "cargo test --release -p r-core --test spatial_parity", "exact"),
     ("analysis.centrality_deterministic",
      "unweighted degrees, weighted strengths (plain sequential f64 in edge-ID order, not R's "
      "long-double rowSums) and Brandes betweenness (Dijkstra with dist-plus-one encoding, exact "
-     "2-way-heap tie rules, epsilon comparisons at 1e-10) against installed igraph 2.3.4 on a "
-     "77-case corpus incl. 6 real tutorial slices, plus igraph's exact NA/positivity messages",
+     "2-way-heap tie rules, epsilon comparisons at 1e-10) and page_rank (PRPACK's Gaussian-"
+     "elimination path: target-ordered weight normalisation by reciprocal, unpivoted elimination, "
+     "Kahan-compensated normalisation) against installed igraph 2.3.4 on a 77-case corpus incl. 6 "
+     "real tutorial slices, plus igraph's exact NA/positivity messages",
      "cargo test --release -p r-core --test centrality_parity", "exact"),
     ("spatial.kdtree_tie_break", "ties break to the lower index, which unique() makes observable downstream",
      "cargo test --release -p r-core --test spatial_parity", "exact"),
@@ -455,7 +463,7 @@ QUANTITIES: list[tuple[str, str, str, str]] = [
     # entire job is machine-checkable correctness must not have. `main()` now asserts the
     # disjointness, so a repeat is a hard error rather than a silently wrong artifact.
     ("prob.spatial_branch",
-     "computeCommunProb's spatial branch: P.spatial from the exact k-d tree, the scale.distance "
+     "computeCommunProb's spatial branch: P.spatial from the Annoy search, the scale.distance "
      "stop, and the four nLR1 branches chosen by the annotation column",
      "R_LIBS=.rlib R --vanilla -f tests/parity/check_identical.R", "identical"),
     ("prob.raw_use_false", "computeCommunProb(raw.use = FALSE): 9 configurations reading data.smooth",
@@ -474,17 +482,16 @@ QUANTITIES: list[tuple[str, str, str, str]] = [
 # Quantities named by the objective that are NOT yet ported. Listed with an explicit
 # "untested" rung rather than omitted, so the gap is visible in the artifact.
 GAPS: dict[str, str] = {
-    # `computeRegionDistance` is done: the arithmetic foundations, the exact k-d tree, the
-    # assembly, and the **measured divergence** on the authors' visium data
-    # (`prob.spatial_divergence_measured`, a `measured-divergent` rung). It is no longer a gap.
+    # `computeRegionDistance` is done: the arithmetic foundations, the assembly, and upstream's
+    # Annoy search itself (`annoy.biocneighbors_knn`, `rshim.computeRegionDistance_annoy`). The
+    # exact k-d tree survives as an alternative algorithm outside the compatibility count.
     #
     # The centrality measures over the `netP` slot are a separate numeric surface in `analysis.R`
     # and not a wrapper around anything already ported, so they are listed as their own gap.
     # igraph 2.3.4 is installed and `netAnalysis_computeCentrality` is reachable, so this is not
-    # blocked on a dependency -- it is unported work. Note that `hub_score`, `authority_score`,
-    # `eigen_centrality` and `page_rank` are igraph solver outputs (HITS power iteration, ARPACK,
-    # PRPACK); bit-parity with those means delegating to igraph rather than reimplementing them, and
-    # that is the design decision still to be made and recorded.
+    # blocked on a dependency -- it is unported work. (Since done: `hub_score`, `authority_score` and
+    # `eigen_centrality` are ARPACK solves seeded from R's RNG and stay delegated to igraph;
+    # `page_rank` is PRPACK's direct GE solve, a pure function of the input, and is ported.)
     # `do.fast = TRUE` is gated and measured, not a gap. What is *not* done is a reimplementation of
     # presto's normal approximation, and the reason is recorded rather than asserted: matching a C++
     # implementation bit-for-bit means matching its rank-sum statistic, its tie correction, whether it
@@ -559,6 +566,15 @@ R_GATES: list[tuple[str, str, str, str]] = [
         "identical",
     ),
     (
+        "rshim.computeRegionDistance_annoy",
+        "computeRegionDistance identical() to pinned upstream running BiocNeighbors' Annoy: 400 "
+        "randomized configurations over every argument (NULL/scalar/short ratio and tol, both "
+        "contact modes, do.symmetric FALSE, absent levels, 1-3 samples, duplicate and lattice "
+        "layouts), each one required to reach the Rust path or to raise upstream's own error",
+        "tests/parity/check_region_annoy.R",
+        "identical",
+    ),
+    (
         "package.independent_dropin",
         "109 public function signatures, public datasets, independent constructors and inference, "
         "unmodified Annoy spatial output, native SNN helper, saved-object interoperability and "
@@ -597,12 +613,13 @@ R_GATES: list[tuple[str, str, str, str]] = [
     ),
     (
         "analysis.netP_centrality",
-        "netAnalysis_computeCentrality assembled from Rust deterministic measures plus igraph "
-        "solvers plus upstream's sna tryCatch, identical() on real pathway slices with both sides "
-        "seeded identically, with the NA/NaN matrix error and the tiny-weights warning verified "
-        "byte for byte. hub/authority/eigen/page_rank stay delegated: those solvers disagree with "
-        "themselves across runs, so bit-parity with them is meaningless -- identical by "
-        "construction (same package, same call) instead of by reimplementation",
+        "netAnalysis_computeCentrality assembled from Rust measures (degrees, strengths, "
+        "betweenness, page_rank) plus igraph's ARPACK solvers plus upstream's sna tryCatch, "
+        "identical() on real pathway slices with both sides seeded identically, with the NA/NaN "
+        "matrix error and the tiny-weights warning verified byte for byte; the Rust page_rank "
+        "identical() to igraph's on 600 random graphs. hub/authority/eigen stay delegated: their "
+        "ARPACK start vector is drawn from R's RNG and their arithmetic runs through R's "
+        "BLAS/LAPACK, so they are called in upstream's RNG order -- identical by construction",
         "tests/parity/check_centrality.R",
         "identical",
     ),
@@ -776,9 +793,8 @@ def build(run_it: bool) -> dict:
             "exact-nan": "as exact, with non-finite inputs in the corpus",
             "identical": "R identical() on the object, run through the installed shim",
             "error-equal": "error messages compared byte for byte",
-            # The spatial KNN is the one place the port is *deliberately* not bit-identical: the
-            # oracle is itself approximate, so the rung records a measured divergence against real
-            # data rather than claiming parity. `PLAN.md` §14.5.
+            # Kept for the optional exact k-d tree, which is deliberately not bit-identical to
+            # upstream's Annoy search. The compatibility path reproduces Annoy and no longer uses it.
             "measured-divergent": (
                 "the divergence from upstream's approximate index is measured on real data and "
                 "published, rather than silently accepted; the exact side is gated by the same "

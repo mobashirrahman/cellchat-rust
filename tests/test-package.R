@@ -1,4 +1,4 @@
-suppressPackageStartupMessages(library(CellChat))
+suppressPackageStartupMessages(library(cellchatrs))
 
 stopifnot(cellchatrs_available())
 stopifnot(methods::isClass("CellChat"))
@@ -9,7 +9,7 @@ local({
   global_before <- ls(.GlobalEnv, all.names = TRUE)
   search_before <- search()
   warnings <- character()
-  cached <- get("cellchatrs_upstream_cached", envir = asNamespace("CellChat"))
+  cached <- get("cellchatrs_upstream_cached", envir = asNamespace("cellchatrs"))
   reference <- withCallingHandlers(
     cached(),
     warning = function(w) {

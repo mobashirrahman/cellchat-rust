@@ -1,7 +1,7 @@
 # pkgdown site for cellchatrs. Builds with `pkgdown::build_site()` once pkgdown is
 # installed; until then this file documents the intended structure so the site is designed
 # rather than defaulted.
-url: https://github.com/cellchat-rs/cellchatrs
+url: https://github.com/mobashirrahman/cellchat-rust
 template:
   bootstrap: 5
 

@@ -35,7 +35,7 @@ Upstream is pinned at `75253cd0c9e68410e6e721a6d3a0419a1d7e358f` (v2.2.0.9001) �
 | R8 | `dimnames`, `options$parameter`, slot contents | Exact | `R/modeling.R:311-320` | `identical()` on the whole S4 object |
 | R9 | NaN / NA handling in `fquantile` | Exact | — | NaN is missing when `na.rm = TRUE`; also the `n > 1e5` radix fast path (R11) must trigger on the same condition |
 | R10 | `mean()` | Exact | `src/main/summary.c:476` (`real_mean`) | **Two-pass corrected mean in `LDOUBLE`**, see below |
-| S1 | KNN in `computeRegionDistance` | **intentional divergence** | `R/modeling.R:1207` | Annoy is approximate; replaced by an exact k-d tree (`PLAN.md` §14.4). Divergence is measured on real spatial data in Phase 4 and published. |
+| S1 | KNN in `computeRegionDistance` | Exact | `R/modeling.R:1207` | BiocNeighbors' `AnnoyParam()` search reproduced bit for bit in `r-core::annoy`; see [`computeRegionDistance`](#computeregiondistance). The exact k-d tree is an opt-in alternative outside this contract. |
 
 ### Why R2 says "collapse", not R
 
@@ -764,23 +764,88 @@ and `filter_parity.rs` says so rather than asserting something that passes for t
 
 ## `computeRegionDistance`
 
-`src/rust/crates/r-core/src/spatial.rs`, in two layers. The **foundations** -- R's `mean(x, trim, na.rm)`,
-`collapse::fdist`, and the exact k-d tree that replaces `AnnoyParam` -- are pinned by
+`src/rust/crates/r-core/src/spatial.rs` and `annoy.rs`. The **foundations** -- R's
+`mean(x, trim, na.rm)`, `collapse::fdist`, and the exact k-d tree -- are pinned by
 `src/rust/crates/r-core/tests/spatial_parity.rs` against a corpus generated from R
-(`tests/parity/gen_spatial_golden.R`, 26 trimmed-mean cases and 7 distance matrices).
+(`tests/parity/gen_spatial_golden.R`, 26 trimmed-mean cases and 7 distance matrices). The
+**Annoy search** upstream actually runs is pinned by `tests/annoy_parity.rs` against BiocNeighbors
+itself, and the **function** by `tests/parity/check_region_annoy.R`, `identical()` against pinned
+upstream.
 
-The **function** is pinned by `src/rust/crates/r-core/tests/region_parity.rs` against
-`tests/fixtures/region_golden.txt` (13 cases), and the R-side marshalling by the
-`computeCellDistance` and `computeRegionDistance` blocks of `tests/parity/check_identical.R`.
+### Annoy is approximate, and deterministic, so it is reproduced
 
-### The corpus is an exact-substitution oracle, and says so
+Upstream finds neighbours with `BiocNeighbors::queryKNN(..., BNPARAM = AnnoyParam())` and
+`findKNN(...)`. Annoy is an approximate index -- its answer is often not the true nearest
+neighbour -- and this document used to conclude from that that a bit-identical port was
+impossible. That conclusion confused *approximate* with *random*. In BiocNeighbors 1.20.x
+(Bioconductor 3.18, vendoring Annoy 1.17.0 through RcppAnnoy 0.0.18) the index is built
+single-threaded from a `Kiss64Random` seeded with its compiled-in default, and searched without any
+randomness: two runs on the same input return the same bits (`docs/BENCHMARKS.md` measured it on
+real data, and `gen_annoy_golden.R` re-checks it on every search it records). A deterministic
+function is a fine oracle, approximate or not.
 
-Upstream's `computeRegionDistance` cannot be *run* here at all: it evaluates
-`BiocNeighbors::queryKNN(..., AnnoyParam())` unconditionally and the package is not installable
-without network. Annoy is randomised and approximate, so upstream is not an oracle for a neighbour
-query in any case -- two runs can disagree.
+So `r-core::annoy` reproduces `AnnoyIndex<int32_t, float, Euclidean, Kiss64Random,
+AnnoyIndexSingleThreadedBuildPolicy>` and BiocNeighbors' glue around it. What it takes to get every
+bit, in roughly the order each one would otherwise break a test:
 
-So `gen_region_golden.R` lifts upstream's body **verbatim** with exactly two expressions replaced
+* **`f32` storage, scalar arithmetic, no FMA.** BiocNeighbors defines `NO_MANUAL_VECTORIZATION`,
+  and `objdump` of the shipped `.so` shows no FMA and no AVX instructions. Every dot product and
+  squared distance is a left-to-right `f32` loop, which Rust reproduces exactly because it does not
+  contract. A control that computes one `two_means` update in `f64` fails the corpus.
+* **The RNG stream.** `two_means` draws `i`, `j` and 200 `k`s per split; `side()` flips a coin on an
+  exactly-zero margin; the random-side fallback flips per item. A control that changes the seed by
+  one fails 16 of the corpus's searches.
+* **The scratch node's `a` survives the fallback.** `_make_tree` zeroes the normal `v` before the
+  random-side fallback but not the offset `a`, so that node's margin is the last attempt's offset.
+* **Node numbering.** Children are built smaller-side first and ids are handed out post-order. The
+  search heap is a `std::priority_queue<std::pair<float, int32_t>>`, so equal priorities -- every
+  root starts at `+inf` -- pop in descending node id: the numbering is the tie-break.
+* **`load` rediscovers the roots.** BiocNeighbors saves the index to a temp file and reloads it, and
+  `load` does not read the root list: it scans back from the end for the run of nodes whose
+  descendant count equals the last node's, then drops one ("hacky fix"). For a normal index that is
+  the 50 root copies. For one item it is 100 nodes, and for an index that fits in one leaf
+  (`n <= d + 2`) it is 99 -- the search really does start from those.
+* **`findKNN` asks for `k + 1`** with `search_k(k + 1)`, erases the first occurrence of the query
+  point, and drops the *last* neighbour if the point is absent (possible among duplicates).
+  `search_k` is `(int)(50 * k + 0.5)`.
+
+The corpus (`tests/fixtures/annoy_golden.txt`) is BiocNeighbors' own output on 22 point sets built to
+break a random-projection tree: exact duplicates, a lattice, a collinear run, 1-d data, all points
+identical, the degenerate sizes, extreme scales, and realistic layouts up to 3,000 points.
+
+### What the differential gate found
+
+`check_region_annoy.R` runs pinned upstream and the port on 400 random configurations and
+requires `identical()`. Its first run failed 30-odd configurations, and none of the failures were
+in the Annoy port. They were in the code around it, which a corpus built by substituting exhaustive
+search into upstream's body could not see:
+
+1. **`ratio[k]` is not recycled.** `c(0.5)[2]` is `NA` in R. A scalar `ratio` with two samples
+   scales the first and turns the second's distances into `NA`: `d.spatial` drops that sample
+   (`mean(na.rm = TRUE)`) and its selections are all-`NA`, whose `unique()` has length 1 -- enough
+   to mark a pair adjacent when `k.min <= 1`. The core recycled, and a test asserted that it
+   should.
+2. **A `NULL` `interaction.range` selects nothing.** `dist - NULL < tol` is `logical(0)`. The core
+   used `+Inf` and selected everything.
+3. **A `NULL` `tol` with a non-`NULL` `ratio`** indexed an empty vector and panicked.
+4. **`contact.knn.k` is honoured only with `contact.dependent = TRUE`**, but the final
+   `adj.contact <- adj.contact.knn` swap happens whenever it is given.
+5. **`do.symmetric = FALSE` returned transposes.** The core returns row-major `k x k` arrays and
+   the R wrapper filled them column-major. Symmetric results hid it; `adj.contact`, and
+   `d.spatial`'s `NaN` mask (from the unsymmetrised `adj.spatial`), showed it.
+
+Inputs whose upstream answer comes from R coercion rather than arithmetic -- non-factor groups, `NA`
+in `meta`, non-finite coordinates, a sample with no more cells than `contact.knn.k` (where
+`findKNN` caps `k` and `nn.ranked[idx.k, ] <-` then recycles or rejects the narrower matrix) -- are
+handed to pinned upstream with a warning, and the gate counts them separately so they cannot pass
+for the port.
+
+### The region corpus is an exact-substitution oracle, and says so
+
+The corpus predates the Annoy port, when upstream could not be run here, and it pins the **exact**
+backend (`NnBackend::KdTree`):
+
+`gen_region_golden.R` lifts upstream's body **verbatim** with exactly two expressions replaced
 by exhaustive search, and each fixture records its own nearest-neighbour margin `d1 / d2`. The
 substitution is sound only when the runner-up is decisively farther than the nearest neighbour, and
 `the_recorded_margins_hold_up` re-checks the recorded number in Rust, so a layout edit that quietly
@@ -888,12 +953,10 @@ the distances, and the `dist` wrapper is re-applied on the R side.
 
 ### The exact k-d tree
 
-`Annoy` is a randomised approximate index, so the spatial branch is the one place where a
-bit-identical port is *impossible by construction*: two runs of upstream can disagree, and
-upstream is not a usable oracle for a neighbour query. The locked decision (`PLAN.md` §14.5) is
-to replace it with an exact index and **measure** the divergence on real spatial data.
-
-So the tree is verified a different way: against **exhaustive search**, on point sets built to
+`cellchatrs_computeRegionDistance_exact` swaps Annoy for an exact index, outside the compatibility
+contract: its answers are the true nearest neighbours, which differ from upstream's (measured in
+`docs/BENCHMARKS.md`). There is no upstream to compare it with, so the tree is verified a different
+way: against **exhaustive search**, on point sets built to
 break a k-d tree rather than to exercise one. `knn_matches_brute_force_on_adversarial_point_sets`
 covers a regular lattice (every neighbour tied at distance 1), an all-duplicate set (every
 distance tied at 0), a collinear run (one axis with no spread), a circle (points at equal radius),
@@ -934,7 +997,7 @@ All five return a *plausible* point rather than failing, which is why the suite'
 gravity is exhaustive search on adversarial inputs and not spot checks. `the_search_is_subquadratic`
 is there because a quadratic tree would satisfy every correctness test here and still be a
 regression: `computeCommunProb` runs a 1-NN query per cell per cell group, so `O(n log n)`
-against `O(n^2)` is the entire reason for replacing Annoy.
+against `O(n^2)` is the entire reason to offer it as an alternative to Annoy.
 
 ## R's `order` with a missing value in a *second* key
 
@@ -1533,10 +1596,9 @@ the lengths are checked in R with a message that says what was actually handed o
 
 ## `computeCommunProb`'s spatial branch
 
-`P.spatial` and `adj.contact` come from `computeRegionDistance`, which is the Rust kernel with the
-exact k-d tree, so the branch no longer falls back to upstream. Upstream's own path would resolve
-the neighbours through `AnnoyParam` -- the approximation this port exists to remove -- so falling
-back was not merely incomplete, it was the wrong answer.
+`P.spatial` and `adj.contact` come from `computeRegionDistance`, which is the Rust kernel with
+upstream's Annoy search reproduced, so the branch is `identical()` to upstream: on the authors'
+visium data the whole `net` matches (`bench-runner/bench_visium.R`).
 
 The R-side transformation stays in R rather than moving into the kernel because it is mostly
 *messages*: two `print`s whose text embeds `Sys.time()`, four `cat`s, and a `stop()` whose message
@@ -1913,23 +1975,34 @@ happens, and only a table with a repeated group can tell those apart.
 
 ## Centrality: what is ported, what is delegated, and why the split is where it is
 
-Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Seven are pure
-functions of the input and live in `r-core::centrality`; four stay in R and call igraph directly.
+Upstream's `computeCentralityLocal` computes eleven measures per pathway network. Six are pure
+functions of the input and live in `r-core::centrality`; three stay in R and call igraph directly;
+two are `sna` calls inside upstream's own `tryCatch`.
 The split is not a judgment about difficulty -- it is forced by measurement, and the measurement is
 gated (`tests/parity/check_centrality.R` asserts it) so the justification cannot rot while the code
 changes around it.
 
-**`hub_score`, `authority_score`, `eigen_centrality` and `page_rank` disagree with themselves.**
-Run each twice on identical input with no seed set and at least hub/eigen/authority come back
-different -- HITS power iteration, ARPACK and PRPACK all draw start vectors or stop on tolerances
-that are not reproducible across runs. (`page_rank` happened to agree on the probe graphs; it stays
-delegated anyway, because PRPACK is version-sensitive iterative code and a port would trade
-identical-by-construction for a reimplementation that breaks the next time igraph retunes a
-tolerance.) Bit-parity with a nondeterministic oracle is meaningless: a golden would pin one draw,
-and a passing test would prove the port equals *a* draw rather than *the* computation. So those four
-are the same package, the same function, the same input -- identical by construction -- and the gate
-seeds both sides identically before comparing the assembled list, so any remaining difference is in
-what the shim hands igraph or in the Rust measures, which is what is under test.
+**`hub_score`, `authority_score` and `eigen_centrality` depend on the RNG; `page_rank` does not.**
+An earlier version of this section said all four "disagree with themselves across runs". Measured
+properly, that was a statement about the seed, not the computation: the three ARPACK measures draw
+their start vector from R's RNG (each call advances `.Random.seed`), so under a fixed seed they are
+identical, across calls and across processes, and under a different seed they move by up to
+~3e-14 (300 random networks). They are deterministic functions of (input, RNG state). They still stay
+in igraph, for a different reason: their arithmetic is ARPACK plus the LAPACK/BLAS that R links. A
+bit-exact port would have to carry ARPACK and reference LAPACK, and would then *disagree* with
+upstream on every host whose R uses OpenBLAS or MKL. Calling igraph, in upstream's order so the RNG
+stream lines up, is identical on every host by construction; the gate seeds both sides identically.
+
+`page_rank` draws no RNG and is seed-independent (measured, and asserted by the gate). With no
+personalisation and fewer than 128 vertices, PRPACK solves `(I - 0.85 M) x = 1/n` by Gaussian
+elimination without pivoting and normalises with a Kahan-compensated sum -- a direct solve, not an
+iteration, so it has no tolerance to retune. It is ported (`r-core::centrality::page_rank`): weights
+normalised per source in target order and *multiplied* by the reciprocal sum (dividing changes the
+bits), the elimination and back-substitution line for line, `-0.0` kept for non-edges. Verified
+bitwise on 72 corpus cases and `identical()` on 600 random graphs up to 127 vertices; both mutation
+controls (divide instead of multiply, plain instead of compensated sum) fail the corpus. The shim
+uses it only with igraph 2.3.x, the verified version; any other igraph, 128+ vertices, or a negative
+or non-finite weight is handed to `igraph::page_rank` itself.
 
 **Strength is plain sequential `f64` accumulation in edge-ID order -- not R's `rowSums`.**
 `strength_all` iterates edges `0..E-1` accumulating `res[from] += weight`. Edge IDs follow

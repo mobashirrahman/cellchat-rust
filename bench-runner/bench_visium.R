@@ -4,8 +4,8 @@
 ## warm-up discarded, 5 timed repeats, median with bootstrap CI, peak RSS, taskset-pinned CPUs,
 ## `identical()` on the whole `net` afterwards -- applied to the spatial path on real spatial
 ## data (1,073 spots, 648 genes, 433 signalling, 8 cell types). Small enough to run quickly,
-## different enough to matter: the spatial branch (`distance.use = TRUE` with the exact k-d
-## tree, `P.spatial` multiplied per L-R pair) is code the scRNA-seq benchmarks never touch.
+## different enough to matter: the spatial branch (`distance.use = TRUE` with the Annoy
+## searches, `P.spatial` multiplied per L-R pair) is code the scRNA-seq benchmarks never touch.
 ##
 ## Two facts that constrain the setup, both established in
 ## bench-runner/measure_spatial_divergence.R and repeated here rather than re-derived:
@@ -23,7 +23,7 @@
 suppressWarnings(suppressMessages({
   library(stats); library(methods); library(Matrix); library(collapse); library(dplyr)
 }))
-suppressWarnings(suppressMessages(library(CellChat)))
+suppressWarnings(suppressMessages(library(cellchatrs)))
 
 `%||%` <- function(a, b) if (is.null(a)) b else a
 j_esc <- function(x) {
@@ -229,17 +229,15 @@ parity_prob <- identical(m_up$value@net$prob, m_rs$value@net$prob)
 max_abs <- suppressWarnings(max(abs(m_up$value@net$prob - m_rs$value@net$prob)))
 cat(sprintf("BENCH parity net=%s prob=%s max|diff|=%.3g\n", parity_net, parity_prob, max_abs))
 
-## Non-identity here is EXPECTED, not a failure: the shim uses the exact k-d tree where upstream
-## queries Annoy, and measure_spatial_divergence.R established on this same object that the two
-## differ in 1,682 of 8,576 Prob entries with max abs diff 0.001775. What this benchmark asserts
-## instead is *consistency with that measurement*: the same divergence reproduced, not a new one.
-## A max|diff| far from 0.001775 would mean the spatial path changed under the benchmark; equal
-## `identical()` would mean the exact tree had silently become Annoy. Either deviation fails loudly
-## below instead of passing quietly.
-divergence_ref <- 0.001774885936636432
-divergence_ok <- is.finite(max_abs) && abs(max_abs - divergence_ref) / divergence_ref < 0.05
-cat(sprintf("BENCH divergence consistency: max|diff|=%.6g vs recorded %.6g -> %s\n",
-            max_abs, divergence_ref, if (divergence_ok) "CONSISTENT" else "DIVERGED"))
+## The spatial path is now held to the same contract as the rest: `computeRegionDistance`
+## answers upstream's `AnnoyParam()` searches from `r-core::annoy`, bit for bit, so the whole `net`
+## must be `identical()`. (Until the Annoy port this asserted *consistency with* the exact k-d
+## tree's measured divergence from upstream, max |diff| 0.001775 in 1,682 of 8,576 Prob entries;
+## that measurement is now what `cellchatrs_computeRegionDistance_exact` buys you, recorded in
+## docs/BENCHMARKS.md, and it is no longer what the drop-in path does.)
+if (!parity_net) {
+  cat("BENCH spatial parity FAILED: net differs from upstream\n")
+}
 
 scatter <- list(
   n = length(m_up$value@net$prob),
@@ -268,10 +266,6 @@ res <- list(
   speedup = speedup, speedup_ci_lo = speedup_ci[["lo"]], speedup_ci_hi = speedup_ci[["hi"]],
   peak_rss_mb = rss,
   parity_net = parity_net, parity_prob = parity_prob, max_abs_diff = max_abs,
-  ## See above: on the spatial path the honest expectation is the *measured* Annoy divergence,
-  ## not bit-identity. `divergence_consistent` records whether this run reproduced it.
-  divergence_consistent = divergence_ok,
-  divergence_ref_max_abs = divergence_ref,
   mem_available_mb = mem_available_mb(),
   scatter = scatter
 )

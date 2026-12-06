@@ -8,10 +8,9 @@
 #
 # Two things this corpus deliberately does not do, both of which would make it weaker:
 #
-#   * It does not cover `hub_score` / `authority_score` / `eigen_centrality` / `page_rank`. Those
-#     are iterative solvers whose output differs run to run on identical input (measured:
-#     `hub_score` and `eigen_centrality` both disagree with themselves across two calls with no
-#     seed set). A golden for a nondeterministic oracle pins nothing.
+#   * It does not cover `hub_score` / `authority_score` / `eigen_centrality`. Those are ARPACK
+#     solves seeded from R's RNG and run through R's BLAS/LAPACK; they stay in igraph.
+#     `page_rank` *is* covered: PRPACK's GE path draws no RNG and is a pure function of the input.
 #   * It does not avoid ties, zeros, loops, or near-ties. The whole point of replicating the heap
 #     tie rules and the epsilon comparison is that ties are where implementations diverge, so the
 #     corpus is built to be full of them: duplicate points in `runif` discretisation, exact ties
@@ -69,6 +68,13 @@ emit <- function(name, m) {
     v <- if (nm == "outdeg") igraph::strength(G, mode = "out") else igraph::strength(G, mode = "in")
     cat(sprintf("%s\n", nm), file = con)
     writeLines(paste(fmt(v), collapse = " "), con)
+  }
+  ## `page_rank` (PRPACK's direct GE solve: no RNG, a pure function of the input). Recorded only
+  ## where it is the path the port owns -- fewer than 128 vertices, finite non-negative weights -- and
+  ## computed on the untouched graph, before the reciprocal assignment below.
+  if (k < 128 && all(is.finite(m)) && !any(m < 0)) {
+    cat("page_rank\n", file = con)
+    writeLines(paste(fmt(igraph::page_rank(G)$vector), collapse = " "), con)
   }
   ## A warning is not a failure: the value is still computed and still recorded, and a bare
   ## `warning` marker records that it fired. `invokeRestart("muffleWarning")` only exists inside

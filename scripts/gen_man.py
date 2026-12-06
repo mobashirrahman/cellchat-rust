@@ -42,7 +42,7 @@ def r_script(body: str) -> str:
     """Run a snippet through R and return its stdout, so R itself does the parsing."""
     # `R_LIBS` has to point at the repo-local library. `scripts/reinstall.sh` installs into
     # `<root>/.rlib` precisely so nothing touches the user's site library, and a subprocess that
-    # does not inherit that setting cannot `library(CellChat)` -- so every `\\usage` lookup fails
+    # does not inherit that setting cannot `library(cellchatrs)` -- so every `\\usage` lookup fails
     # and the script reports "no roxygen block found" for exports whose docs are perfectly fine.
     # The failure is silent, which is the part worth fixing: R writes the load error to stderr.
     env = dict(os.environ)
@@ -91,8 +91,8 @@ def usage_of(name: str) -> str | None:
     src = (R_DIR / "modeling.R").read_text()
     esc = re.sub(r"([.\\+*?\[\]$^])", r"\\\1", name)
     body = (
-        'suppressWarnings(suppressMessages(library(CellChat)));'
-        f'f <- get("{name}", envir = asNamespace("CellChat"));'
+        'suppressWarnings(suppressMessages(library(cellchatrs)));'
+        f'f <- get("{name}", envir = asNamespace("cellchatrs"));'
         'cat(paste(deparse(args(f)), collapse = " "), sep = "\\n")'
     )
     out = r_script(body)
@@ -323,7 +323,12 @@ def main() -> int:
     for name in names:
         upstream_doc = ROOT / "inst/upstream/CellChat-75253cd0/man" / f"{name}.Rd"
         if upstream_doc.exists():
-            (MAN / upstream_doc.name).write_text(tidy_examples(upstream_doc.read_text()))
+            text = tidy_examples(upstream_doc.read_text())
+            # Upstream's dataset pages still cite the old STRING URL; `R CMD check
+            # --as-cran` reports the redirect (http -> https). Rewrite it here so a
+            # regeneration does not undo the fix.
+            text = text.replace("http://www.string-db.org/", "https://www.string-db.org/")
+            (MAN / upstream_doc.name).write_text(text)
             continue
         prose = blocks.get(name)
         if prose is None:

@@ -1,21 +1,43 @@
-# CellChat 2.2.0
+# cellchatrs 0.2.0
 
 Not yet tagged; changes since `v0.1.0`.
 
-- The R package is renamed from `cellchatrs` to `CellChat` and installs independently: it
-  bundles the pinned upstream source and databases, no longer needs the original package,
-  and is loaded in its place. The Rust crates and the CLI keep the `cellchatrs` name.
-- The version follows the pinned upstream (v2.2.0.9001, with the fourth component dropped
-  for CRAN) rather than this repository's own tag sequence.
+- The package no longer needs the original CellChat. It bundles the pinned upstream source
+  and databases, defines the `CellChat` class itself, and installs beside the original
+  without touching it. Load it with `library(cellchatrs)`.
+- For a few days the development version was itself named `CellChat` (version 2.2.0). That
+  was reverted: installing it replaced the authors' package in a shared library.
+- S4 objects are stamped with the package that defined their class, so objects made here
+  say `cellchatrs` where the original's say `CellChat`; every slot is identical. New
+  `cellchatrs_adopt()` rewrites that one attribute, in either direction, for objects that
+  cross between the two packages.
 - `CellChatDB.human`, `CellChatDB.mouse`, `CellChatDB.zebrafish`, `PPI.human` and
   `PPI.mouse` are exported and bound on load to the bundled upstream copies, read on first
-  use. Bare names work in every install route, as they do under upstream's `LazyData`;
-  previously a built install (including `remotes::install_github`) had no way to reach
-  them except `system.file()`. `data(CellChatDB.human)` still warns in a built install.
-- `parity.json` separates compatibility quantities from alternative-algorithm checks: 148
-  quantities, 147 at a passing rung, plus 12 checks of the exact spatial path. The one
-  untested quantity is `package.independent_dropin`, which needs the original installed
-  beside this package.
+  use, so bare names work in every install route as they do under upstream's `LazyData`.
+  `data(CellChatDB.human)` warns in a built install, which has no `data/` directory.
+- `computeRegionDistance` is Rust-backed and `identical()` to upstream. The Annoy index that
+  `BiocNeighbors::queryKNN`/`findKNN(BNPARAM = AnnoyParam())` builds is reproduced bit for bit
+  in `r-core::annoy` (Kiss64 projections, `f32` storage, the load-time root rescan, the search
+  heap's tie order). Annoy proved deterministic in the BiocNeighbors CellChat runs on, so
+  upstream is a real oracle: a 22-case corpus from BiocNeighbors itself, 400 randomized
+  configurations against pinned upstream, and the spatial `computeCommunProb` on the authors'
+  visium data, whose `net` was previously off in 1,682 of 8,576 `Prob` entries, now `identical()`.
+  The exact k-d tree remains as `cellchatrs_computeRegionDistance_exact`.
+- `page_rank` centrality is Rust-backed: PRPACK's Gaussian-elimination solve reproduced bit for bit
+  (72 corpus cases, 600 random graphs `identical()` to igraph 2.3.4), used with igraph 2.3.x and
+  handed to igraph otherwise. The 0.1.0 note below was wrong about why: the centrality solvers do not
+  vary run to run on their own. `hub`, `authority` and `eigen` depend on R's RNG state (identical
+  under a fixed seed) and on R's BLAS, so they still call igraph; `page_rank` uses neither.
+- Fixed in the spatial path, all found by that differential gate: `ratio[k]`/`tol[k]` past the
+  end are `NA` as in R, not recycled; a `NULL` `interaction.range` selects nothing rather than
+  everything; a `NULL` `tol` with a non-`NULL` `ratio` no longer panics; `contact.knn.k` builds
+  neighbour lists only when `contact.dependent` is `TRUE`; and with `do.symmetric = FALSE` the
+  returned `adj.contact` and `d.spatial` are no longer transposed (this also affected
+  `cellchatrs_computeRegionDistance_exact`).
+- `parity.json` separates compatibility quantities from alternative-algorithm checks: 150
+  quantities, all 150 at a passing rung, plus 12 checks of the exact spatial path.
+  `package.independent_dropin` was rerun after the spatial change against the original installed
+  beside this package: 25 byte comparisons and 109 public signatures match.
 
 # cellchatrs 0.1.0
 

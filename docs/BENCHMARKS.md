@@ -94,10 +94,11 @@ repeats, median with a 10 000-resample bootstrap CI, CPUs pinned with `taskset -
 | mouse cortex visium (spatial path) | 1 073 | 8 | 433 | 134 | 100 | **17.11 s** [16.78, 17.17] | **0.30 s** [0.28, 0.31] | **57.22×** [54.31, 61.99] | 553 MB |
 
 The visium row covers the spatial path (`distance.use = TRUE`, 134 resolvable of 437 pairs;
-see the unfiltered-error note below). Its `Prob` is *not* bit-identical by design -- exact k-d
-tree versus Annoy -- and the run asserts consistency with the measured divergence (max abs diff
-0.00177 vs recorded 0.001775) instead of identity. See `bench-runner/bench_visium.R` and the
-spatial section below.
+see the unfiltered-error note below). This row was timed when the shim used the exact k-d tree,
+whose `Prob` differed from upstream by design (max abs diff 0.001775). The shim now reproduces
+upstream's Annoy search and the whole `net` is `identical()` (`bench-runner/bench_visium.R` asserts
+it). Building Annoy's 50 trees per group costs about 0.2 s more than the k-d tree on this object;
+the row has not been re-timed on the pinned host yet, so treat the Rust column as a lower bound.
 
 The R medians reproduce the previously recorded baselines (89.7 s, 206.5 s) to within the run-to-run
 spread, which is the check that the two sides are doing the same work: both are timed in one process,
@@ -451,11 +452,15 @@ advice would discard runs faster than the subset it recommends keeping.
 
 ## Spatial: the exact k-d tree against `AnnoyParam`, on real data
 
-The one place the port is deliberately *not* bit-identical to upstream is the spatial KNN query.
 `computeRegionDistance` finds neighbours with `BiocNeighbors::queryKNN(..., BNPARAM = AnnoyParam())`
 — twice, a 1-NN from group *i* into group *j* and a *k*-NN per sample for `adj.contact.knn` — and
-Annoy is a randomised approximate index. The locked decision (`PLAN.md` §14.5) is to replace it with
-an exact k-d tree and **measure** the divergence. This is that measurement.
+Annoy is an approximate index. The port originally replaced it with an exact k-d tree (`PLAN.md`
+§14.5) and measured the divergence; this is that measurement.
+
+The measurement's own control -- Annoy agreeing with itself bit for bit -- later showed that Annoy is
+deterministic, and so reproducible. The default path now reproduces it (`r-core::annoy`, see
+`docs/SEMANTICS.md`) and is `identical()` to upstream; the exact tree is the opt-in
+`cellchatrs_computeRegionDistance_exact`. The numbers below are therefore what that option changes.
 
 `bench-runner/measure_spatial_divergence.R`, on the authors' own mouse cortex visium dataset:
 **1,073 spots, 648 genes (433 signalling), 437 L-R pairs, 8 cell types of 23–400 spots, `nboot = 100`**,

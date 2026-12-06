@@ -35,7 +35,7 @@ fi
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64) ;;
   *)
-    echo "configure: cellchatrs 0.1 currently supports Linux x86_64 only." >&2
+    echo "configure: cellchatrs currently supports Linux x86_64 only." >&2
     exit 1
     ;;
 esac
@@ -68,5 +68,5 @@ echo "configure: using rustc $rust_version and cargo $cargo_version"
   RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=-fma" \
     "$cargo_cmd" build --frozen --release --manifest-path Cargo.toml
 )
-cp "$target_dir/release/libcellchatrs.so" src/CellChat.so
-echo "configure: staged src/CellChat.so"
+cp "$target_dir/release/libcellchatrs.so" src/cellchatrs.so
+echo "configure: staged src/cellchatrs.so"

@@ -9,7 +9,7 @@
 ## Exits non-zero on any mismatch, so `parity_report.py` can use it as a pin and a green run means
 ## something.
 suppressWarnings(suppressMessages({
-  library(collapse); library(Matrix); library(dplyr); library(CellChat)
+  library(collapse); library(Matrix); library(dplyr); library(cellchatrs)
 }))
 `%||%` <- function(a, b) if (is.null(a)) b else a
 

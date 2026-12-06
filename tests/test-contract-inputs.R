@@ -1,6 +1,6 @@
-suppressPackageStartupMessages(library(CellChat))
+suppressPackageStartupMessages(library(cellchatrs))
 local({
-  reference <- get("cellchatrs_upstream_cached", asNamespace("CellChat"))()
+  reference <- get("cellchatrs_upstream_cached", asNamespace("cellchatrs"))()
   bytes <- function(x) serialize(x, NULL, version = 3L)
   quiet <- function(f) {v <- NULL; invisible(capture.output(v <- suppressMessages(f()))); v}
   x <- matrix(seq_len(48)/48, 4, dimnames=list(c("G1","G2","G3","G4"),paste0("c",1:12)))

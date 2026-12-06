@@ -1,10 +1,23 @@
 #!/usr/bin/env Rscript
 # Runs in a clean process with either the independently installed original or this package.
 args <- commandArgs(trailingOnly=TRUE)
-suppressPackageStartupMessages(library(CellChat))
+## The two sides used to share the name `CellChat` and were told apart by library path alone.
+## They no longer do, so the driver names the package: `CellChat` for the original,
+## `cellchatrs` for this one.
+pkg <- Sys.getenv("CELLCHAT_WORKER_PKG", "cellchatrs")
+suppressPackageStartupMessages(library(pkg, character.only=TRUE))
 out <- args[[1]]
 dir.create(out, recursive=TRUE,showWarnings=FALSE)
-raw <- function(x) serialize(x,NULL,version=3L)
+## An S4 instance records the package that defined its class, so a `CellChat` object from the
+## original says `CellChat` and one from this package says `cellchatrs`. That attribute is the
+## one declared difference between the two; stamp it to a common value before taking bytes so
+## the comparison is about everything else. It is asserted separately below, per side.
+neutral <- function(x) {
+  cl <- attr(x,"class")
+  if (isS4(x) && identical(as.character(cl),"CellChat")) { attr(cl,"package") <- "CellChat"; attr(x,"class") <- cl }
+  x
+}
+raw <- function(x) serialize(neutral(x),NULL,version=3L)
 write_raw <- function(name,x) writeBin(raw(x),file.path(out,paste0(name,".bin")))
 quiet <- function(f) {v<-NULL;invisible(capture.output(v<-suppressMessages(f())));v}
 canonical <- function(x) {if(methods::is(x,"CellChat"))x@options$run.time<-NULL;x}
@@ -20,11 +33,11 @@ canonical <- function(x) {if(methods::is(x,"CellChat"))x@options$run.time<-NULL;
 load_dataset <- function(nm) {
   e <- new.env()
   got <- tryCatch({
-    utils::data(list = nm, package = "CellChat", envir = e)
+    utils::data(list = nm, package = pkg, envir = e)
     exists(nm, envir = e, inherits = FALSE)
   }, error = function(e) FALSE, warning = function(w) FALSE)
   if (got) return(e[[nm]])
-  src <- system.file("upstream/CellChat-75253cd0/data", package = "CellChat")
+  src <- system.file("upstream/CellChat-75253cd0/data", package = pkg)
   f <- file.path(src, paste0(nm, ".rda"))
   if (!nzchar(src) || !file.exists(f)) {
     stop("dataset ", nm, " is neither in data() nor in the bundled upstream tree")
@@ -32,10 +45,10 @@ load_dataset <- function(nm) {
   load(f, envir = e)
   e[[nm]]
 }
-exports <- sort(getNamespaceExports("CellChat"))
-exports <- exports[vapply(exports,function(nm)is.function(getExportedValue("CellChat",nm)),logical(1))]
-write_raw("api",setNames(lapply(exports,function(nm) if(is.function(getExportedValue("CellChat",nm)))
-  formals(getExportedValue("CellChat",nm)) else NULL),exports))
+exports <- sort(getNamespaceExports(pkg))
+exports <- exports[vapply(exports,function(nm)is.function(getExportedValue(pkg,nm)),logical(1))]
+write_raw("api",setNames(lapply(exports,function(nm) if(is.function(getExportedValue(pkg,nm)))
+  formals(getExportedValue(pkg,nm)) else NULL),exports))
 for(nm in c("CellChatDB.human","CellChatDB.mouse","CellChatDB.zebrafish","PPI.human","PPI.mouse")){
  write_raw(nm, load_dataset(nm))
 }
@@ -43,10 +56,15 @@ set.seed(101)
 x<-matrix(runif(72,.1,1),6,dimnames=list(c("G1","G2","G3","INHBA","INHBB","TGFBR1"),paste0("c",1:12)))
 meta<-data.frame(labels=rep(c("A","B"),each=6),samples=factor(rep("s1",12)),row.names=colnames(x))
 obj<-quiet(function()createCellChat(x,meta=meta,group.by="labels"))
-stopifnot(methods::validObject(obj),identical(attr(class(obj),"package"),"CellChat"))
+stopifnot(methods::validObject(obj),identical(attr(class(obj),"package"),pkg))
 write_raw("constructor",obj)
 saveRDS(obj,file.path(out,"original-object.rds"),version=3L)
-if(length(args)>1){ imported<-readRDS(args[[2]]);stopifnot(methods::validObject(imported));write_raw("imported-object",imported) }
+if(length(args)>1){
+  ## The object the original saved is stamped `CellChat`; adopt it before any S4 operation.
+  imported<-readRDS(args[[2]])
+  if(!identical(pkg,"CellChat")) imported<-get("cellchatrs_adopt",asNamespace(pkg))(imported)
+  stopifnot(methods::validObject(imported));write_raw("imported-object",imported)
+}
 db<-load_dataset("CellChatDB.human")
 db$complex["Activin AB","subunit_1"]<-"G3"
 obj@data.signaling<-x
@@ -67,7 +85,7 @@ set.seed(25)
 snnx<-matrix(rnorm(90),6,dimnames=list(paste0("g",1:6),paste0("c",1:15)))
 for(k in c(2,4,8))write_raw(paste0("snn-",k),buildSNN(snnx,k=k))
 # The original native helper is an independent oracle for CSC structure, duplicates and pruning.
-helper<-get("ComputeSNN",asNamespace("CellChat"))
+helper<-get("ComputeSNN",asNamespace(pkg))
 nn<-matrix(c(1L,2L,3L,4L,2L,1L,4L,3L),4,2)
 for(prune in c(-1,0,1/15,.4,1,2))write_raw(paste0("snn-prune-",prune),helper(nn,prune))
 duplicates<-matrix(rep(1:4,2),4,2)

@@ -1,15 +1,17 @@
 //! The deterministic half of upstream's `computeCentralityLocal`.
 //!
-//! Upstream computes eleven measures per pathway network. Four are iterative solvers whose output
-//! is not even stable across runs -- `hub_score` (deprecated in igraph 2.0.3), `authority_score`,
-//! `eigen_centrality` (ARPACK) and `page_rank` (PRPACK) all differ run to run on identical input,
-//! measured in `check_centrality.R`'s probe section. Bit-parity with a nondeterministic oracle is
-//! meaningless, so those four stay in R and call igraph directly. What lives here is everything
-//! whose output is a pure function of the input:
+//! Upstream computes eleven measures per pathway network. Three -- `hub_score` (deprecated in
+//! igraph 2.0.3), `authority_score` and `eigen_centrality` -- are ARPACK solves whose start vector
+//! comes from R's RNG: deterministic for a fixed `.Random.seed`, but seed-dependent (up to ~3e-14)
+//! and computed through whatever BLAS/LAPACK R links. A bit-exact port would have to carry ARPACK
+//! plus reference LAPACK and would still disagree with upstream on an OpenBLAS or MKL host, so those
+//! three stay in R and call igraph directly. What lives here is everything whose output is a pure
+//! function of the input:
 //!
 //! * `outdeg_unweighted` / `indeg_unweighted` -- integer counts,
 //! * `outdeg` / `indeg` -- weighted sums,
-//! * `betweenness` -- Dijkstra + Brandes over reciprocal weights.
+//! * `betweenness` -- Dijkstra + Brandes over reciprocal weights,
+//! * `page_rank` -- PRPACK's Gaussian-elimination solve (igraph 2.3.x, fewer than 128 vertices).
 //!
 //! `flowbet` / `infocent` are `sna` calls in a `tryCatch` that returns zeros; `sna` is not
 //! installed, so both sides return zeros and the shim mirrors the `tryCatch` structure.
@@ -495,6 +497,111 @@ pub fn betweenness(net: &[f64], n: usize) -> Result<(Vec<f64>, bool), Centrality
     // Normalisation factor is exactly 1.0 for directed + unnormalised -- an exact no-op, skipped
     // rather than applied (`x * 1.0 == x` always, including `-0.0`, so this is not a shortcut).
     Ok((tmpres, tiny))
+}
+
+/// `igraph::page_rank(G)$vector` for the graph `graph_from_adjacency_matrix(net, "directed",
+/// weighted = TRUE)` builds: igraph 2.3.4's default PRPACK path, reproduced bit for bit.
+///
+/// Unlike the three ARPACK measures, PageRank here is a direct linear solve with no random start
+/// vector and no iteration count, so it is a pure function of the input (measured: 300 random
+/// networks under different RNG states, 0 differ, and the call leaves `.Random.seed` untouched).
+/// With no personalisation (`u = v = NULL`) and fewer than 128 vertices, `prpack_solver::solve`
+/// picks `"ge"`: Gaussian elimination on `I - alpha * M`. The steps, each from the vendored source:
+///
+/// * `prpack_igraph_graph::convert_from_igraph` walks edges in `IGRAPH_EDGEORDER_TO` order --
+///   target ascending, then source ascending (`igraph_vector_int_pair_order(to, from)`) -- and
+///   `normalize_weights` sums each source's out-weights in that order, takes `1./sum`, and
+///   *multiplies* every weight by the reciprocal (not a division: the bits differ).
+/// * `prpack_preprocessed_ge_graph` puts the normalised weight of `s -> t` at `matrix[t*n + s]`.
+/// * `solve_via_ge`: `A = -alpha * matrix` (non-edges become `-0.0`, kept: the elimination tests
+///   `!= 0`), `++` on the diagonal, `b = 1.0 / n`; elimination without pivoting row by row,
+///   back substitution, then `normalize`: a Kahan-compensated sum, `norm = 1 / norm`, `x *= norm`.
+///
+/// The installed `igraph.so` contains no FMA instructions, so plain `f64` reproduces it.
+///
+/// Returns `None` where this is not the path igraph takes or not one worth owning -- 128 or more
+/// vertices (PRPACK switches solver), or any edge weight that is negative, `NaN` or infinite (igraph
+/// raises or propagates non-finite values) -- and the caller then asks igraph itself, so those
+/// cases are igraph's answer by construction.
+pub fn page_rank(net: &[f64], n: usize, damping: f64) -> Option<Vec<f64>> {
+    if n == 0 || n >= 128 || net.len() != n * n {
+        return None;
+    }
+    // `M != 0.0` creates an edge (so `-0.0` does not); every such weight must be finite and >= 0.
+    let edge = |s: usize, t: usize| net[s * n + t] != 0.0;
+    for s in 0..n {
+        for t in 0..n {
+            if edge(s, t) {
+                let w = net[s * n + t];
+                if !w.is_finite() || w < 0.0 {
+                    return None;
+                }
+            }
+        }
+    }
+    // `normalize_weights`: out-strength of each source, accumulated target-ascending.
+    let mut rowsum = vec![0.0f64; n];
+    for t in 0..n {
+        for s in 0..n {
+            if edge(s, t) {
+                rowsum[s] += net[s * n + t];
+            }
+        }
+    }
+    for r in rowsum.iter_mut() {
+        *r = 1.0 / *r;
+    }
+    let mut matrix = vec![0.0f64; n * n];
+    for t in 0..n {
+        for s in 0..n {
+            if edge(s, t) {
+                matrix[t * n + s] += net[s * n + t] * rowsum[s];
+            }
+        }
+    }
+    // `solve_via_ge`.
+    let mut a: Vec<f64> = matrix.iter().map(|&m| -damping * m).collect();
+    let mut i = 0;
+    while i < n * n {
+        a[i] += 1.0;
+        i += n + 1;
+    }
+    let mut b = vec![1.0 / n as f64; n];
+    // `prpack_solver::ge`: triangular form, no pivoting.
+    for i in 0..n {
+        let isz = i * n;
+        for k in 0..i {
+            let ksz = k * n;
+            if a[isz + k] != 0.0 {
+                let coeff = a[isz + k] / a[ksz + k];
+                a[isz + k] = 0.0;
+                for j in (k + 1)..n {
+                    a[isz + j] -= coeff * a[ksz + j];
+                }
+                b[i] -= coeff * b[k];
+            }
+        }
+    }
+    for i in (0..n).rev() {
+        let isz = i * n;
+        for j in (i + 1)..n {
+            b[i] -= a[isz + j] * b[j];
+        }
+        b[i] /= a[isz + i];
+    }
+    // `prpack_solver::normalize`, `COMPENSATED_SUM` verbatim.
+    let (mut norm, mut c) = (0.0f64, 0.0f64);
+    for &x in &b {
+        let y = x - c;
+        let t = norm + y;
+        c = t - norm - y;
+        norm = t;
+    }
+    let norm = 1.0 / norm;
+    for x in b.iter_mut() {
+        *x *= norm;
+    }
+    Some(b)
 }
 
 #[cfg(test)]

@@ -15,11 +15,18 @@ bit-level parity harness and a reproducible benchmark suite.
 
 ### What the repository is
 
-The R package is named **`CellChat`** and installs independently — it does not need the
-original package, and does not modify its namespace. A caller loads this package in place
-of the original. The plan below describes the earlier shape of the work, in which the
-package was called `cellchatrs` and overrode a separately installed CellChat; the rename
-is recorded in the repository history (`cea8b18`).
+The R package is named **`cellchatrs`** and installs independently — it does not need the
+original package, does not modify its namespace, and can sit beside it in one library. A
+caller writes `library(cellchatrs)` where they wrote `library(CellChat)`. The plan below
+describes the earliest shape of the work, in which `cellchatrs` overrode a separately
+installed CellChat. Between `cea8b18` and 2026-10-07 the package was itself named
+`CellChat`; that was reverted because installing it replaced the authors' package in a
+shared library. The cost of the current name is one attribute: an S4 instance records the
+package that defined its class, so objects here are stamped `cellchatrs` where the
+original's say `CellChat`. Registering the class as `CellChat`'s from this namespace was
+tried and does not work — `methods:::.requirePackage` then demands an installed `CellChat`
+on the first `validObject()`. `cellchatrs_adopt()` rewrites that attribute, losslessly, in
+either direction.
 
 The Rust crates keep their names and live under `src/rust/crates/`: `r-core` (numerics,
 zero R dependency), `cellchatrs` (the extendr cdylib R loads), `cellchatrs-cli` (the
@@ -39,13 +46,12 @@ lockfile and a sha256-pinned `vendor.tar.xz`; `configure` builds it `--frozen` w
 | `R CMD check` | `--as-cran`, 0 errors and 0 warnings |
 | `parity.json` | the machine-checkable ledger, published as an artifact and in the job summary |
 
-`parity.json` currently reports **147 of 148 quantities at a passing rung**, plus 12
-alternative-algorithm checks (160 entries). The one untested quantity is
-`package.independent_dropin`, which compares two independently installed packages and so
-needs the original installed beside this one; its dependency tree requires R ≥ 4.5 while
-the R-side rungs require R ≤ 4.4 for bit-identity, so no single job can do both. The gate
-itself runs and was verified by hand against an oracle built from the pinned SHA (25 byte
-comparisons, 109 public signatures).
+`parity.json` currently reports **148 of 148 quantities at a passing rung**, plus 12
+alternative-algorithm checks (160 entries), generated 2026-11-11 on R 4.3.3 with the original
+installed in a separate library (`CELLCHAT_ORACLE_LIB`). A run without that oracle records
+`package.independent_dropin` as untested: it compares two independently installed packages and so
+needs the original installed beside this one, which CI does not do (25 byte comparisons,
+109 public signatures when it runs).
 
 `R CMD check --as-cran` reports four NOTEs, all understood and none of them defects:
 
@@ -59,7 +65,7 @@ comparisons, 109 public signatures).
 
 ### The distribution budget
 
-The source tarball is **4,958,464 bytes** against CRAN's 5,000,000-byte incoming ceiling
+The source tarball is **4,961,866 bytes** against CRAN's 5,000,000-byte incoming ceiling
 (the threshold is `_R_CHECK_CRAN_INCOMING_TARBALL_THRESHOLD_`, default `5e6`).
 `scripts/check_tarball_size.sh` fails the build if it crosses, printing the ten largest
 contents; `R CMD check` reports the size only as a NOTE, which no gate would trip on.
@@ -428,7 +434,7 @@ a machine-readable `parity.json` that CI publishes.
 | R8 | `dimnames`, `options$parameter`, slot contents | **bit-exact** | `identical()` on the whole S4 object |
 | R9 | `collapse::fquantile` NaN/NA handling | **bit-exact** | NaN treated as missing when `na.rm=TRUE` |
 | R10 | `mean()` accumulation over 4 elements | **Exact** | R accumulates in `LONG_DOUBLE`; Rust needs a real 64-bit-mantissa accumulator (`u128` or `long double` FFI) — an `f64` sum is *not* sufficient |
-| S1 | `BiocNeighbors::queryKNN` (Annoy, approximate) | **documented divergence, intentional** | replaced by an exact k-d tree (§14.4); divergence measured on real spatial data in Phase 4 |
+| S1 | `BiocNeighbors::queryKNN` (Annoy, approximate) | **bit-exact** (revised 2026-12) | Annoy turned out deterministic in BiocNeighbors 1.20, so `r-core::annoy` reproduces it and the region path is gated with `identical()` against upstream. The exact k-d tree (§14.4) remains as an opt-in alternative; its divergence is measured in `docs/BENCHMARKS.md` |
 
 **R-isms that must be reproduced verbatim** (each gets a dedicated test):
 
@@ -595,7 +601,7 @@ design is `[gene][cluster][boot]` rather than `[pair][cluster][boot]`.
 cellchat-rust/
 ├── Cargo.toml                    # workspace  (r-core + cellchatrs)
 ├── configure                     # builds the cdylib and stages src/cellchatrs.so
-├── DESCRIPTION / NAMESPACE       # the R package: Depends: CellChat, useDynLib(.registration)
+├── DESCRIPTION / NAMESPACE       # the R package: cellchatrs, useDynLib(.registration)
 ├── R/
 │   ├── zzz.R                     # .onLoad: register extendr wrappers, size the rayon pool
 │   ├── modeling.R                # computeCommunProb() override (Phase 2)
@@ -913,7 +919,8 @@ Cap the grid at 50 000 cells if it does not; report the cap rather than an OOM.
 ### Phase 4 — Spatial, comparison, downstream (3 weeks)
 
 * `computeRegionDistance` — replaces `BiocNeighbors::queryKNN(AnnoyParam)` with an exact
-  k-d tree (**locked**, §14.4). This changes results, because Annoy is approximate.
+  k-d tree (**locked**, §14.4; **superseded 2026-12**: the default now reproduces Annoy bit for
+  bit, and the k-d tree is `cellchatrs_computeRegionDistance_exact`). This changes results, because Annoy is approximate.
   Deliverable: a *divergence measurement* on the real visium fixture — the fraction of
   `queryKNN` neighbour sets that differ, and the resulting spread in
   `net$weight` / `net$count` — published alongside the speedup. Framed as a correction
@@ -1102,7 +1109,7 @@ reference it.
 | 1 | **Scope = numeric core + R shim.** Port `modeling.R` in full plus the numerics in `utilities.R` / `analysis.R`; leave `visualization.R` and `app.R` in R. | §1 tiers are final. Effort ≈ 8 weeks. The paper's claim is "same numbers, faster, plus the numerics we also accelerated", not "CellChat in Rust". |
 | 2 | **Parity target = bit-identical.** `identical()` on the whole S4 object is the acceptance gate for every fixture. | §4 rungs R1–R11 are all **Exact**; the "1 ulp" and "Tol" rungs exist only as documented contingency, not as a target. §6.1 **L5 (f32 fast path) is removed** — it forfeits R6. Reassociating the aggregation is forbidden; operation order is part of the contract. |
 | 3 | **R-ism 11 = replicate the error.** `computeExpr_complex` must abort with the identical message when a complex subunit is absent from `data.signaling`. | Strict parity, and the bug is reported upstream separately. The `r-core` error type needs a `MissingSubunit` variant whose R-side rendering is byte-compared against upstream's message. |
-| 4 | **Spatial KNN = exact k-d tree.** Annoy is approximate; we replace it. | S1 stays a **documented divergence**, and Phase 4 must additionally *measure* the divergence: fraction of neighbour sets differing from Annoy on the real visium fixture. This is reported as a correction, not a regression. |
+| 4 | **Spatial KNN = exact k-d tree.** Annoy is approximate; we replace it. *Superseded 2026-12: the divergence measurement's own control showed Annoy is deterministic, so the default reproduces it bit for bit (`r-core::annoy`) and the exact tree became an opt-in alternative.* | S1 stays a **documented divergence**, and Phase 4 must additionally *measure* the divergence: fraction of neighbour sets differing from Annoy on the real visium fixture. This is reported as a correction, not a regression. |
 | 5 | **Binding = `extendr`.** Proven working end-to-end on this host. | §5 architecture is fixed. No Python/reticulate dependency. |
 | 6 | **Upstream pinned to `main` @ `75253cd0c9e68410e6e721a6d3a0419a1d7e358f`** (v2.2.0.9001, 2026-03-04). | See `UPSTREAM.md`. The oracle manifest and a `test_pin` check record the SHA; re-pinning is a reviewed act. SpatialCellChat / v3 is deferred. |
 | 7 | **Distribution = GitHub first, then CRAN.** | Phase 5 ships a GitHub release; CRAN submission follows CellChat maintainer sign-off. The paper is prepared in parallel, not blocked on CRAN. |
@@ -1133,7 +1140,9 @@ query and the R-side marshalling each have their own gate, because each has a di
 | `computeRegionDistance`'s arithmetic | upstream's body with the neighbour *query* substituted | `src/rust/crates/r-core/tests/region_parity.rs` (10 tests, 13 fixtures) |
 | the R shims | upstream for `computeCellDistance`; the corpus for `computeRegionDistance` | `computeCellDistance` / `computeRegionDistance` blocks of `check_identical.R` |
 
-Upstream's `computeRegionDistance` **cannot be run here at all**: it evaluates
+*(Historical: BiocNeighbors 1.20.2 is now installed in `.rlib`, upstream runs, and the default
+path is gated against it by `tests/parity/check_region_annoy.R`. The corpus below pins the exact
+backend.)* Upstream's `computeRegionDistance` **cannot be run here at all**: it evaluates
 `BiocNeighbors::queryKNN(..., AnnoyParam())` unconditionally and the package is not installable
 without network. Annoy is randomised and approximate, so upstream is not an oracle for a neighbour
 query regardless. The corpus therefore lifts upstream's body verbatim with two expressions replaced
@@ -1420,6 +1429,14 @@ epsilon comparisons at 1e-10, Brandes accumulation), plus igraph's exact NA/posi
 and the tiny-weights warning. `sna::flowbet`/`infocent` run for real on both sides (upstream's
 own `tryCatch`, copied verbatim). `check_centrality.R`: 17/17, and the tutorial exercises the
 whole chain end to end.
+
+
+> **Superseded in part (0.2.0).** The "disagrees with itself across runs" premise was a statement
+> about the RNG seed: the three ARPACK measures are identical under a fixed seed and only vary with
+> it, and `page_rank` never varies. `page_rank` is now ported (PRPACK's GE path, bit for bit against
+> igraph 2.3.4, used only with igraph 2.3.x); `hub`/`authority`/`eigen` stay in igraph because a
+> bit-exact port would have to reproduce ARPACK through R's BLAS/LAPACK and would differ on
+> OpenBLAS/MKL hosts. See `docs/SEMANTICS.md`, "Centrality".
 
 ### The standalone CLI
 

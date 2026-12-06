@@ -257,6 +257,9 @@ fn run(c: &Case) -> Result<r_core::spatial::RegionOutput, RegionError> {
         contact_range: c.contact_range,
         contact_knn_k: c.contact_knn_k,
         do_symmetric: c.do_symmetric,
+        // The corpus substitutes exhaustive search for Annoy (see `gen_region_golden.R`), so it
+        // pins the exact backend. The Annoy backend is gated against upstream itself.
+        nn: r_core::spatial::NnBackend::KdTree,
     };
     region_distance(&inp)
 }
@@ -623,13 +626,11 @@ fn ratio_and_tol_are_read_per_sample() {
     );
 }
 
-/// A length-1 `ratio` is **recycled**, which is what upstream's `ratio[k]` does.
-///
-/// This is the case that was wrong first: the core indexed `ratio[s]` directly and panicked on the
-/// two-sample fixture with a scalar `ratio`, which is the single most natural way to call this
-/// function. R repeats a length-1 vector, so the core repeats it too.
+/// A scalar `ratio` with two samples is **not** recycled: `ratio[2]` is `NA` in R, so the second
+/// sample's distances are all `NA`. On this fixture the absent group makes that invisible, which is
+/// how a recycling implementation passed it; the corpus value is upstream's either way.
 #[test]
-fn a_scalar_ratio_is_recycled_over_samples() {
+fn a_scalar_ratio_with_two_samples_matches_the_corpus() {
     let (_, cases) = load();
     let c = cases["group_absent_in_one_sample"].clone();
     assert_eq!(
@@ -638,7 +639,7 @@ fn a_scalar_ratio_is_recycled_over_samples() {
         "the fixture must have two samples"
     );
     assert_eq!(c.ratio.len(), 1, "the corpus fixture uses a scalar ratio");
-    let got = run(&c).expect("a scalar ratio must be recycled, not refused");
+    let got = run(&c).expect("a scalar ratio is accepted, as upstream accepts it");
     check_matrix(
         "group_absent_in_one_sample: d.spatial",
         &got.d_spatial,
@@ -647,24 +648,34 @@ fn a_scalar_ratio_is_recycled_over_samples() {
     );
 }
 
-/// Any *other* short length is refused rather than read as `NA`.
-///
-/// R would return `NA` for the missing entries and silently produce `NaN` distances. A `NaN` that
-/// means "you passed the wrong length" is indistinguishable from a `NaN` that means "these groups
-/// are not adjacent", and the caller zeroes the latter without looking.
+/// `ratio[k]` past the end is `NA`, and an `NA` sample contributes nothing to `d.spatial`: the
+/// per-sample `mean(na.rm = TRUE)` drops it. So a third sample with no `ratio` entry leaves
+/// `d.spatial` exactly as if that sample's distances were missing -- and still can mark a pair
+/// adjacent, because `unique()` of an all-`NA` selection has length 1, which `k.min <= 1` accepts.
 #[test]
-fn a_ratio_that_is_neither_one_nor_n_is_refused() {
+fn a_ratio_past_the_end_reads_as_na() {
     let (_, cases) = load();
-    let mut c = cases["two_samples"].clone();
-    // Three samples, two entries: neither a scalar nor one per sample.
+    let base = cases["two_samples"].clone();
+    let mut c = base.clone();
+    // Three samples, two `ratio` entries, and no cell in the third sample: the third is `NA` but
+    // never reached, so nothing may change.
     c.samples_levels = vec!["s1".into(), "s2".into(), "s3".into()];
-    let err = run(&c).expect_err("a two-entry ratio for three samples must be refused");
+    let want = run(&base).expect("base fixture runs");
+    let got = run(&c).expect("a short ratio is read as NA, not refused");
+    for (a, b) in want.d_spatial.iter().zip(&got.d_spatial) {
+        assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+    }
+    // Now make the second sample's `ratio` missing: its distances drop out of `d.spatial`.
+    let mut short = base.clone();
+    short.ratio.truncate(1);
+    short.tol = vec![short.tol[0]; 2];
+    let got = run(&short).expect("runs");
+    assert_eq!(got.d_spatial.len(), want.d_spatial.len());
+    let mut k_min_one = short.clone();
+    k_min_one.k_min = 1;
+    let adj = run(&k_min_one).expect("runs");
     assert!(
-        matches!(err, RegionError::RatioOrTolTooShort { need: 3 }),
-        "unexpected error {err:?}"
-    );
-    assert!(
-        err.to_string().contains('3'),
-        "the message should name the count it needed, got {err}"
+        adj.d_spatial.iter().any(|v| !v.is_nan()),
+        "the first sample still contributes"
     );
 }

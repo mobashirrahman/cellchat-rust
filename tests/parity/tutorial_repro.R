@@ -34,7 +34,7 @@ suppressWarnings(suppressMessages({
   library(methods); library(Matrix); library(collapse); library(dplyr)
 }))
 suppressPackageStartupMessages(library(Matrix))
-suppressWarnings(suppressMessages(library(CellChat)))
+suppressWarnings(suppressMessages(library(cellchatrs)))
 
 CC <- Sys.getenv("CELLCHAT_SRC", "../CellChat")
 DBDIR <- Sys.getenv("CELLCHATRS_DB", "tests/fixtures/db_human")
@@ -71,7 +71,7 @@ q <- function(x) {
 
 ## ---------------------------------------------------------------- upstream reference env
 ## The unmodified bundled R functions have private imports and use the installed S4 class.
-UP <- get("cellchatrs_upstream_cached", envir = asNamespace("CellChat"))()
+UP <- get("cellchatrs_upstream_cached", envir = asNamespace("cellchatrs"))()
 
 ## The tutorial's database, loaded from the pinned bundle exactly as `check_identical.R` does --
 ## `CC/data/CellChatDB.human.rda` is the file upstream's `data()` would expose as
@@ -98,7 +98,7 @@ meta <- data.frame(labels = grp, row.names = colnames(counts))
 
 ## Construct each object independently through its own implementation.
 obj_up <- UP$createCellChat(object = norm, meta = meta, group.by = "labels")
-obj_rs <- CellChat::createCellChat(norm, meta = meta, group.by = "labels")
+obj_rs <- cellchatrs::createCellChat(norm, meta = meta, group.by = "labels")
 cmp("independent createCellChat calls", identical(obj_up, obj_rs))
 
 ## Tutorial-verbatim: the vignette assigns the database next (`cellchat@DB <- CellChatDB.human`),
@@ -141,38 +141,38 @@ stage <- function(label, up_call, rs_call, slots = SLOTS, exclude_options = c("r
 ## ---------------------------------------------------------------- the vignette, step by step
 stage("1 subsetData",
       function(o) UP$subsetData(o),
-      function(o) CellChat::subsetData(o))
+      function(o) cellchatrs::subsetData(o))
 
 stage("2 identifyOverExpressedGenes (tutorial defaults: presto fast path)",
       function(o) UP$identifyOverExpressedGenes(o),
-      function(o) CellChat::identifyOverExpressedGenes(o))
+      function(o) cellchatrs::identifyOverExpressedGenes(o))
 
 stage("3 identifyOverExpressedInteractions",
       function(o) UP$identifyOverExpressedInteractions(o),
-      function(o) CellChat::identifyOverExpressedInteractions(o))
+      function(o) cellchatrs::identifyOverExpressedInteractions(o))
 
 stage("4 computeCommunProb triMean, tutorial defaults incl. nboot = 100",
       function(o) UP$computeCommunProb(o, type = "triMean"),
-      function(o) CellChat::computeCommunProb(o, type = "triMean"))
+      function(o) cellchatrs::computeCommunProb(o, type = "triMean"))
 
 stage("5 filterCommunication min.cells = 10",
       function(o) UP$filterCommunication(o, min.cells = 10),
-      function(o) CellChat::filterCommunication(o, min.cells = 10))
+      function(o) cellchatrs::filterCommunication(o, min.cells = 10))
 
 stage("6 computeCommunProbPathway",
       function(o) UP$computeCommunProbPathway(o),
-      function(o) CellChat::computeCommunProbPathway(o))
+      function(o) cellchatrs::computeCommunProbPathway(o))
 
 stage("7 aggregateNet",
       function(o) UP$aggregateNet(o),
-      function(o) CellChat::aggregateNet(o))
+      function(o) cellchatrs::aggregateNet(o))
 
 ## ---------------------------------------------------------------- 8 downstream spot checks
 ## `subsetCommunication` returns data frames, not objects, so it is compared directly on both slot
 ## names -- the interaction table and the pathway table, which is what the tutorial queries next.
 for (sn in c("net", "netP")) {
   a <- q(UP$subsetCommunication(obj_up, slot.name = sn))
-  b <- q(CellChat::subsetCommunication(obj_rs, slot.name = sn))
+  b <- q(cellchatrs::subsetCommunication(obj_rs, slot.name = sn))
   ok <- identical(a, b)
   cmp(sprintf("8 subsetCommunication slot %s (%d rows)", sn, NROW(a)), ok)
   if (!ok) {
@@ -213,7 +213,7 @@ for (sn in c("net", "netP")) {
 set.seed(20240501)
 a9 <- q(UP$netAnalysis_computeCentrality(obj_up, slot.name = "netP"))
 set.seed(20240501)
-b9 <- q(CellChat::netAnalysis_computeCentrality(obj_rs, slot.name = "netP"))
+b9 <- q(cellchatrs::netAnalysis_computeCentrality(obj_rs, slot.name = "netP"))
 obj_up <- a9
 obj_rs <- b9
 cmp("9 netAnalysis_computeCentrality netP (same igraph seed both sides)",
